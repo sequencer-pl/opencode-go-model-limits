@@ -19,6 +19,7 @@ import {
   pruneHistory,
   resolveConfigPath,
   resolveDataDir,
+  multiplierColorSpec,
   truncateModelName,
   DEFAULT_CONFIG,
 } from "../src/core.js";
@@ -578,6 +579,103 @@ test("section expandable false keeps the old static truncation", () => {
   assert.equal(all.hiddenCount, 4);
 });
 
+test("palette config validation and custom fallback", () => {
+  const { config, warnings } = normalizeConfig({
+    colors: {
+      palette: "rainbow",
+      paletteScale: "linear",
+      paletteMin: 2,
+      paletteMax: 20,
+      paletteStops: ["#111111", "#eeeeee"],
+    },
+  });
+  assert.deepEqual(warnings, []);
+  assert.equal(config.colors.palette, "rainbow");
+  assert.equal(config.colors.paletteScale, "linear");
+  assert.equal(config.colors.paletteMin, 2);
+  assert.equal(config.colors.paletteMax, 20);
+  assert.deepEqual(config.colors.paletteStops, ["#111111", "#eeeeee"]);
+
+  const bad = normalizeConfig({
+    colors: {
+      palette: "nope",
+      paletteScale: "cubic",
+      paletteMin: 0,
+      paletteMax: -1,
+      paletteStops: ["#fff"],
+    },
+  });
+  assert.equal(bad.config.colors.palette, "traffic");
+  assert.equal(bad.config.colors.paletteScale, "log");
+  assert.equal(bad.config.colors.paletteMin, 0.5);
+  assert.equal(bad.config.colors.paletteMax, 50);
+  assert.deepEqual(bad.config.colors.paletteStops, []);
+  assert.ok(bad.warnings.some((w) => w.includes("colors.palette")));
+
+  const swapped = normalizeConfig({ colors: { paletteMin: 20, paletteMax: 2 } });
+  assert.equal(swapped.config.colors.paletteMin, 2);
+  assert.equal(swapped.config.colors.paletteMax, 20);
+
+  const customMissing = normalizeConfig({ colors: { palette: "custom" } });
+  assert.equal(customMissing.config.colors.palette, "traffic");
+  assert.ok(customMissing.warnings.some((w) => w.includes("needs colors.paletteStops")));
+});
+
+test("multiplierColorSpec supports traffic, gradient and custom palettes", () => {
+  const traffic = baseConfig().colors;
+  assert.deepEqual(multiplierColorSpec(1, false, traffic), { kind: "role", value: "good" });
+  assert.deepEqual(multiplierColorSpec(2, false, traffic), { kind: "role", value: "warning" });
+  assert.deepEqual(multiplierColorSpec(6, false, traffic), { kind: "role", value: "bad" });
+  assert.deepEqual(multiplierColorSpec(0, true, traffic), { kind: "role", value: "muted" });
+  assert.deepEqual(multiplierColorSpec(null, false, traffic), { kind: "role", value: "muted" });
+
+  const ocean = baseConfig({ colors: { palette: "ocean" } }).colors;
+  assert.deepEqual(multiplierColorSpec(0, true, ocean), { kind: "color", value: "#38bdf8" });
+  assert.deepEqual(multiplierColorSpec(0.5, false, ocean), { kind: "color", value: "#38bdf8" });
+  assert.deepEqual(multiplierColorSpec(5, false, ocean), { kind: "color", value: "#34d399" });
+  assert.deepEqual(multiplierColorSpec(50, false, ocean), { kind: "color", value: "#fb923c" });
+  assert.deepEqual(multiplierColorSpec(500, false, ocean), { kind: "color", value: "#fb923c" });
+
+  const custom = baseConfig({
+    colors: {
+      palette: "custom",
+      paletteStops: ["#000000", "#ffffff"],
+      paletteScale: "linear",
+      paletteMin: 1,
+      paletteMax: 3,
+    },
+  }).colors;
+  assert.deepEqual(multiplierColorSpec(2, false, custom), { kind: "color", value: "#808080" });
+  assert.deepEqual(multiplierColorSpec(0, true, custom), { kind: "color", value: "#000000" });
+
+  // Non-hex stops are passed through (resolved by the TUI theme), not mixed.
+  const named = baseConfig({
+    colors: { palette: "custom", paletteStops: ["success", "error"], paletteMin: 1, paletteMax: 3, paletteScale: "linear" },
+  }).colors;
+  assert.deepEqual(multiplierColorSpec(1.1, false, named), { kind: "color", value: "success" });
+  assert.deepEqual(multiplierColorSpec(2.9, false, named), { kind: "color", value: "error" });
+});
+
+test("finalizeViews and buildSections attach palette colorSpec", () => {
+  const cfg = baseConfig({ baseline: "deepseek-v4.1-flash", colors: { palette: "ocean" } });
+  const metrics = computeMetrics(models(), cfg);
+  const views = Object.fromEntries(finalizeViews(metrics, cfg, { now: NOW }).map((v) => [v.id, v]));
+  assert.equal(views["deepseek-v4.1-flash"].colorSpec.kind, "color");
+  assert.equal(views["beam-contributor"].colorSpec.value, "#38bdf8");
+
+  const state = applyFetch({ state: initialState(), models: models(), config: cfg, now: NOW }).state;
+  const built = buildSections({
+    state,
+    config: cfg,
+    activeModel: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" },
+    now: NOW,
+  });
+  const noLimit = built.sections.find((s) => s.list === "no-limit");
+  assert.equal(noLimit.rows[0].colorSpec.value, "#38bdf8");
+  const newSection = built.sections.find((s) => s.list === "new");
+  assert.ok(newSection.rows.every((r) => r.colorSpec && r.colorSpec.kind === "color"));
+});
+
 test("DEFAULT_CONFIG is stable for fresh installs", () => {
   assert.equal(DEFAULT_CONFIG.baseline, "min");
   assert.equal(DEFAULT_CONFIG.plan, "go");
@@ -590,4 +688,9 @@ test("DEFAULT_CONFIG is stable for fresh installs", () => {
   assert.equal(DEFAULT_CONFIG.colors.name, "text");
   assert.equal(DEFAULT_CONFIG.colors.active, "accent");
   assert.equal(DEFAULT_CONFIG.colors.detail, "muted");
+  assert.equal(DEFAULT_CONFIG.colors.palette, "traffic");
+  assert.equal(DEFAULT_CONFIG.colors.paletteScale, "log");
+  assert.equal(DEFAULT_CONFIG.colors.paletteMin, 0.5);
+  assert.equal(DEFAULT_CONFIG.colors.paletteMax, 50);
+  assert.deepEqual(DEFAULT_CONFIG.colors.paletteStops, []);
 });

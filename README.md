@@ -132,8 +132,13 @@ comments and trailing commas is fine). Every key is optional; defaults are shown
     "good": "success",             // theme color name or #rrggbb
     "warning": "warning",
     "bad": "error",
-    "goodUpTo": 1.5,               // multiplier thresholds for good/warning
-    "warnUpTo": 5
+    "goodUpTo": 1.5,               // traffic palette thresholds for good/warning
+    "warnUpTo": 5,
+    "palette": "traffic",          // traffic | ocean | rainbow | grayscale | custom
+    "paletteScale": "log",         // log | linear for gradient palettes
+    "paletteMin": 0.5,             // multiplier mapped to the first gradient stop
+    "paletteMax": 50,              // multiplier mapped to the last gradient stop
+    "paletteStops": []             // custom colors (or override a preset); needs 2+ entries
   },
   "history": {
     "changedWithinDays": 14,       // window for changed-* lists and row markers
@@ -206,6 +211,37 @@ All color values accept a theme role name (`text`, `muted`, `faint`, `accent`,
 muted section headers, primary-colored model names and a single accent+bold selected
 row. For an OpenCode-like hierarchy set e.g. `heading: "text"`, `name: "muted"`,
 `detail: "faint"`.
+
+### Multiplier palettes
+
+`colors.palette` changes how the burn multiplier is colored:
+
+| Palette     | Look                                                                 |
+| ----------- | -------------------------------------------------------------------- |
+| `traffic`   | Default three-step `good` / `warning` / `bad` thresholds             |
+| `ocean`     | Blue → cyan → green → yellow → orange gradient                       |
+| `rainbow`   | Blue → cyan → green → yellow → orange → red → magenta gradient       |
+| `grayscale` | Dim gray → bright gray gradient                                      |
+| `custom`    | Your own `colors.paletteStops` list (at least two colors)            |
+
+Gradient palettes map the multiplier onto the stops with a logarithmic scale by default
+(`paletteScale: "log"`; switch to `"linear"` if you prefer), anchored at `paletteMin`
+(default `0.5`) and `paletteMax` (default `50`). Free / no-limit rows and unknown values
+use the first stop (or the `muted` role if no gradient is configured). Stops accept
+`#rgb` / `#rrggbb` hex values (interpolated smoothly) or theme color names (nearest stop
+is used).
+
+```jsonc
+"colors": {
+  "palette": "ocean",
+  "paletteScale": "log",
+  "paletteMin": 0.5,
+  "paletteMax": 50
+}
+```
+
+`paletteStops` can also override a preset gradient, e.g.
+`["#38bdf8", "#34d399", "#fb923c"]`.
 
 ### Sections
 

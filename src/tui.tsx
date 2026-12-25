@@ -133,6 +133,25 @@ function classColor(palette: Palette, colorClass: string): ColorInput {
   return palette.muted;
 }
 
+function specColor(palette: Palette, spec: any): ColorInput {
+  if (!spec || typeof spec !== "object") return palette.muted;
+  if (spec.kind === "role") return classColor(palette, spec.value);
+  const value = String(spec.value ?? "");
+  if (value.startsWith("#")) return value;
+  const map: Record<string, ColorInput> = {
+    text: palette.text,
+    muted: palette.muted,
+    faint: palette.faint,
+    accent: palette.accent,
+    success: palette.good,
+    warning: palette.warn,
+    error: palette.bad,
+    good: palette.good,
+    bad: palette.bad,
+  };
+  return map[value.toLowerCase()] ?? value;
+}
+
 function iconColor(palette: Palette, colorKey: string): ColorInput {
   if (colorKey === "active") return palette.active;
   if (colorKey === "accent") return palette.accent;
@@ -161,7 +180,7 @@ function renderRow(
   iconOptions: { slotWidth: number; gap: string; activeBold: boolean }
 ) {
   const showMult = columns.includes("mult");
-  const multColor = classColor(palette, row.colorClass);
+  const multColor = specColor(palette, row.colorSpec);
   const nameColor = row.active ? palette.active : row.missing ? palette.warn : palette.name;
   const right = rightColumns(row, columns);
   const slots = [...Array(Math.max(1, iconSlots)).keys()];

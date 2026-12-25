@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const PLUGIN_VERSION = "0.1.3";
+export const PLUGIN_VERSION = "0.1.4";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -16,6 +16,13 @@ export const VALID_COLUMNS = ["mult", "name", "limit", "price", "context"];
 export const VALID_SORTS = ["burn", "name", "limit", "config", "new", "changed"];
 export const VALID_NAME_TRUNCATE = ["smart", "middle", "end"];
 export const VALID_ICON_MODES = ["single", "multiple"];
+export const VALID_PALETTES = ["traffic", "ocean", "rainbow", "grayscale", "custom"];
+export const VALID_PALETTE_SCALES = ["log", "linear"];
+export const PALETTE_PRESETS = {
+  ocean: ["#38bdf8", "#22d3ee", "#34d399", "#facc15", "#fb923c"],
+  rainbow: ["#6366f1", "#3b82f6", "#22d3ee", "#22c55e", "#eab308", "#f97316", "#ef4444", "#d946ef"],
+  grayscale: ["#6b7280", "#9ca3af", "#d1d5db", "#f3f4f6"],
+};
 export const ICON_KEYS = ["missing", "active", "new", "changed", "no-limit"];
 export const DEFAULT_ICON_PRIORITY = ["missing", "active", "new", "changed", "no-limit"];
 export const DEFAULT_ICON_GLYPHS = {
@@ -87,6 +94,11 @@ export const DEFAULT_CONFIG = {
     good: "success",
     warning: "warning",
     bad: "error",
+    palette: "traffic",
+    paletteScale: "log",
+    paletteMin: 0.5,
+    paletteMax: 50,
+    paletteStops: [],
   },
   history: {
     changedWithinDays: 14,
@@ -367,6 +379,54 @@ export function normalizeConfig(raw) {
         if (typeof colors[key] === "string" && colors[key].trim()) config.colors[key] = colors[key].trim();
         else warnings.push(`colors.${key} must be a color name or hex string, using default`);
       }
+    }
+    if (colors.palette !== undefined) {
+      if (typeof colors.palette === "string" && VALID_PALETTES.includes(colors.palette)) {
+        config.colors.palette = colors.palette;
+      } else {
+        warnings.push(`colors.palette must be one of ${VALID_PALETTES.join(", ")}`);
+      }
+    }
+    if (colors.paletteScale !== undefined) {
+      if (typeof colors.paletteScale === "string" && VALID_PALETTE_SCALES.includes(colors.paletteScale)) {
+        config.colors.paletteScale = colors.paletteScale;
+      } else {
+        warnings.push(`colors.paletteScale must be one of ${VALID_PALETTE_SCALES.join(", ")}`);
+      }
+    }
+    for (const key of ["paletteMin", "paletteMax"]) {
+      if (colors[key] !== undefined) {
+        const n = finiteNumber(colors[key]);
+        if (n !== null && n > 0) config.colors[key] = n;
+        else warnings.push(`colors.${key} must be a positive number, using default`);
+      }
+    }
+    if (config.colors.paletteMin > config.colors.paletteMax) {
+      warnings.push("colors.paletteMin is greater than colors.paletteMax; bounds swapped");
+      const tmp = config.colors.paletteMin;
+      config.colors.paletteMin = config.colors.paletteMax;
+      config.colors.paletteMax = tmp;
+    } else if (config.colors.paletteMin === config.colors.paletteMax) {
+      warnings.push("colors.paletteMin equals colors.paletteMax; using default palette bounds");
+      config.colors.paletteMin = DEFAULT_CONFIG.colors.paletteMin;
+      config.colors.paletteMax = DEFAULT_CONFIG.colors.paletteMax;
+    }
+    if (colors.paletteStops !== undefined) {
+      if (!Array.isArray(colors.paletteStops)) {
+        warnings.push("colors.paletteStops must be an array of color strings");
+      } else {
+        const stops = [];
+        for (const stop of colors.paletteStops) {
+          if (typeof stop === "string" && stop.trim()) stops.push(stop.trim());
+          else warnings.push("colors.paletteStops entries must be non-empty strings");
+        }
+        if (stops.length >= 2) config.colors.paletteStops = stops;
+        else if (stops.length > 0) warnings.push("colors.paletteStops needs at least two colors, ignoring");
+      }
+    }
+    if (config.colors.palette === "custom" && config.colors.paletteStops.length < 2) {
+      warnings.push("colors.palette \"custom\" needs colors.paletteStops with at least two colors, using \"traffic\"");
+      config.colors.palette = "traffic";
     }
   } else if (source.colors !== undefined) {
     warnings.push("colors must be an object, using default");
@@ -996,6 +1056,64 @@ function colorClassFor(view, config) {
   return "bad";
 }
 
+function parseHexColor(value) {
+  if (typeof value !== "string") return null;
+  const match = value.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!match) return null;
+  let hex = match[1];
+  if (hex.length === 3) hex = hex.split("").map((c) => c + c).join("");
+  return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+}
+
+function mixHexColors(a, b, t) {
+  const parseda = parseHexColor(a);
+  const parsedb = parseHexColor(b);
+  if (!parseda || !parsedb) return t < 0.5 ? a : b;
+  const channels = parseda.map((value, index) => Math.round(value + (parsedb[index] - value) * t));
+  return `#${channels.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function paletteStopsFor(colors) {
+  if (Array.isArray(colors?.paletteStops) && colors.paletteStops.length >= 2) return colors.paletteStops;
+  return PALETTE_PRESETS[colors?.palette] ?? PALETTE_PRESETS.ocean;
+}
+
+// Return a small, theme-independent color descriptor for a model's multiplier.
+// "traffic" uses the classic good/warning/bad roles; gradient palettes map the
+// multiplier onto a list of color stops (logarithmic by default).
+export function multiplierColorSpec(multValue, noLimit, colors) {
+  const palette = colors?.palette ?? "traffic";
+  if (palette === "traffic") {
+    if (noLimit || multValue === null || multValue === undefined || !Number.isFinite(multValue)) {
+      return { kind: "role", value: "muted" };
+    }
+    if (multValue <= colors.goodUpTo) return { kind: "role", value: "good" };
+    if (multValue <= colors.warnUpTo) return { kind: "role", value: "warning" };
+    return { kind: "role", value: "bad" };
+  }
+
+  const stops = paletteStopsFor(colors);
+  if (!stops || stops.length < 2) return { kind: "role", value: "muted" };
+  if (noLimit) return { kind: "color", value: stops[0] };
+  if (multValue === null || multValue === undefined || !Number.isFinite(multValue)) {
+    return { kind: "role", value: "muted" };
+  }
+
+  const min = Number(colors?.paletteMin) > 0 ? Number(colors.paletteMin) : 0.5;
+  const max = Number(colors?.paletteMax) > 0 ? Number(colors.paletteMax) : 50;
+  let t;
+  if (colors?.paletteScale === "linear") {
+    t = (multValue - min) / (max - min);
+  } else {
+    t = (Math.log(Math.max(multValue, 1e-9)) - Math.log(min)) / (Math.log(max) - Math.log(min));
+  }
+  t = Math.min(1, Math.max(0, t));
+  const scaled = t * (stops.length - 1);
+  const index = Math.min(stops.length - 2, Math.floor(scaled));
+  const fraction = scaled - index;
+  return { kind: "color", value: mixHexColors(stops[index], stops[index + 1], fraction) };
+}
+
 export function finalizeViews(metrics, config, { activeModel = null, now = Date.now() } = {}) {
   const { views, baselineBurn, baselineId } = metrics;
   return views.map((view) => {
@@ -1011,6 +1129,7 @@ export function finalizeViews(metrics, config, { activeModel = null, now = Date.
       baselineBurn,
     };
     enriched.colorClass = colorClassFor(enriched, config);
+    enriched.colorSpec = multiplierColorSpec(multValue, view.noLimit, config.colors);
     return enriched;
   });
 }
@@ -1158,6 +1277,7 @@ function rowFromView(view, { config, now, withinDays, history, list }) {
     priceText: view.priceText,
     contextText: view.contextText,
     colorClass: view.colorClass,
+    colorSpec: view.colorSpec,
     change: changeInfo,
     _configIndex: view._configIndex,
     _latestChangeAt: change ? Date.parse(change.at) : null,
@@ -1181,6 +1301,7 @@ function missingRow(id, config) {
     priceText: "?",
     contextText: "?",
     colorClass: "muted",
+    colorSpec: { kind: "role", value: "muted" },
     change: null,
   };
 }

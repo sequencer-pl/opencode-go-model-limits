@@ -24,6 +24,10 @@ type Palette = {
   muted: ColorInput;
   faint: ColorInput;
   accent: ColorInput;
+  heading: ColorInput;
+  name: ColorInput;
+  active: ColorInput;
+  detail: ColorInput;
   good: ColorInput;
   warn: ColorInput;
   bad: ColorInput;
@@ -84,7 +88,19 @@ function namedColor(name: string, theme: Record<string, any>, fallback: ColorInp
   return map[name] ?? fallback;
 }
 
-function makePalette(theme: Record<string, any>, colors: { good: string; warning: string; bad: string }): Palette {
+function makePalette(
+  theme: Record<string, any>,
+  colors: {
+    heading?: string;
+    name?: string;
+    active?: string;
+    detail?: string;
+    faint?: string;
+    good: string;
+    warning: string;
+    bad: string;
+  }
+): Palette {
   const text = theme?.text ?? {};
   const feedback = text?.feedback ?? {};
   const baseText = resolveColor(text?.base);
@@ -99,6 +115,10 @@ function makePalette(theme: Record<string, any>, colors: { good: string; warning
     muted: muted || "",
     faint: faint || "",
     accent: accent || "",
+    heading: namedColor(colors?.heading ?? "muted", theme, muted || ""),
+    name: namedColor(colors?.name ?? "text", theme, baseText || ""),
+    active: namedColor(colors?.active ?? "accent", theme, accent || ""),
+    detail: namedColor(colors?.detail ?? "muted", theme, muted || ""),
     good: namedColor(colors?.good ?? "success", theme, success || ""),
     warn: namedColor(colors?.warning ?? "warning", theme, warning || ""),
     bad: namedColor(colors?.bad ?? "error", theme, error || ""),
@@ -112,10 +132,14 @@ function classColor(palette: Palette, colorClass: string): ColorInput {
   return palette.muted;
 }
 
-function changeArrow(direction: string): string {
-  if (direction === "up") return "↑";
-  if (direction === "down") return "↓";
-  return "~";
+function iconColor(palette: Palette, colorKey: string): ColorInput {
+  if (colorKey === "active") return palette.active;
+  if (colorKey === "accent") return palette.accent;
+  if (colorKey === "good") return palette.good;
+  if (colorKey === "bad") return palette.bad;
+  if (colorKey === "warn") return palette.warn;
+  if (colorKey === "faint") return palette.faint;
+  return palette.muted;
 }
 
 function rightColumns(row: any, columns: string[]): string {
@@ -128,50 +152,57 @@ function rightColumns(row: any, columns: string[]): string {
   return values.join(" · ");
 }
 
-function renderRow(row: any, columns: string[], palette: Palette) {
+function renderRow(
+  row: any,
+  columns: string[],
+  palette: Palette,
+  iconSlots: number,
+  iconOptions: { slotWidth: number; gap: string; activeBold: boolean }
+) {
   const showMult = columns.includes("mult");
-  let tag = " ";
-  let tagColor: ColorInput = palette.faint;
-
-  if (row.missing) {
-    tag = "⚠";
-    tagColor = palette.warn;
-  } else if (row.isNew) {
-    tag = "✦";
-    tagColor = palette.accent;
-  } else if (row.change) {
-    tag = changeArrow(row.change.direction);
-    tagColor = palette[row.change.tone as "good" | "warn" | "bad"] ?? palette.warn;
-  } else if (row.noLimit) {
-    tag = "∞";
-    tagColor = palette.faint;
-  }
-
-  const markColor = row.active ? palette.accent : palette.faint;
   const multColor = classColor(palette, row.colorClass);
-  const nameColor = row.active ? palette.accent : row.missing ? palette.warn : palette.text;
+  const nameColor = row.active ? palette.active : row.missing ? palette.warn : palette.name;
   const right = rightColumns(row, columns);
+  const slots = [...Array(Math.max(1, iconSlots)).keys()];
 
   return (
     <box flexDirection="row" justifyContent="space-between">
       <box flexDirection="row">
-        <text fg={markColor} wrapMode="none">
-          {row.active ? "●" : " "}
-        </text>
-        <text fg={tagColor} wrapMode="none">
-          {`${tag} `}
-        </text>
+        {slots.map((slot) => {
+          const icon = row.icons?.[slot];
+          if (!icon) {
+            return (
+              <text fg={palette.faint} wrapMode="none">
+                {" ".repeat(iconOptions.slotWidth)}
+              </text>
+            );
+          }
+          return (
+            <text fg={iconColor(palette, icon.colorKey)} wrapMode="none">
+              {`${icon.glyph}${iconOptions.gap}`.padEnd(iconOptions.slotWidth, " ")}
+            </text>
+          );
+        })}
         <Show when={showMult}>
           <text fg={multColor} wrapMode="none">
-            {`${row.multText} `.padEnd(6, " ")}
+            {`${row.multText} `.padEnd(5, " ")}
           </text>
         </Show>
-        <text fg={nameColor} wrapMode="none">
-          {row.name}
-        </text>
+        <Show
+          when={row.active && iconOptions.activeBold}
+          fallback={
+            <text fg={nameColor} wrapMode="none">
+              {row.name}
+            </text>
+          }
+        >
+          <text fg={nameColor} wrapMode="none">
+            <b>{row.name}</b>
+          </text>
+        </Show>
       </box>
       <Show when={right.length > 0}>
-        <text fg={row.colorClass === "muted" ? palette.faint : palette.muted} wrapMode="none">
+        <text fg={row.colorClass === "muted" ? palette.faint : palette.detail} wrapMode="none">
           {` ${right}`}
         </text>
       </Show>
@@ -179,8 +210,19 @@ function renderRow(row: any, columns: string[], palette: Palette) {
   );
 }
 
-function changeLine(entry: any): string {
-  const arrow = changeArrow(entry.direction);
+function changeArrow(direction: string, glyphs?: Record<string, string>): string {
+  const symbols = {
+    up: glyphs?.up ?? "↑",
+    down: glyphs?.down ?? "↓",
+    changed: glyphs?.changed ?? "~",
+  };
+  if (direction === "up") return symbols.up;
+  if (direction === "down") return symbols.down;
+  return symbols.changed;
+}
+
+function changeLine(entry: any, glyphs?: Record<string, string>): string {
+  const arrow = changeArrow(entry.direction, glyphs);
   if (entry.kind === "limit") {
     return `${entry.id} · ${entry.field} ${formatChangeValue(entry.field, entry.old)} → ${formatChangeValue(
       entry.field,
@@ -207,6 +249,14 @@ function Sidebar(props: {
   update: (mutation: (draft: UiStore) => void) => unknown;
 }) {
   const palette = () => makePalette(props.context.theme, props.config().colors);
+  const iconGap = () => props.config().icons?.gap ?? " ";
+  const maxGlyphChars = () =>
+    Math.max(1, ...Object.values(props.config().icons?.glyphs ?? {}).map((g: any) => Array.from(String(g)).length));
+  const iconOptions = () => ({
+    gap: iconGap(),
+    slotWidth: maxGlyphChars() + iconGap().length,
+    activeBold: props.config().name?.activeBold !== false,
+  });
   const sections = createMemo(() =>
     buildSections({
       state: props.state(),
@@ -275,7 +325,7 @@ function Sidebar(props: {
         <Show
           when={hasModels()}
           fallback={
-            <text fg={palette().muted} wrapMode="none">
+            <text fg={palette().detail} wrapMode="none">
               {props.loading() ? "  Loading models…" : "  No model data yet"}
             </text>
           }
@@ -283,7 +333,7 @@ function Sidebar(props: {
           <Show
             when={sections().sections.length > 0}
             fallback={
-              <text fg={palette().muted} wrapMode="none">
+              <text fg={palette().detail} wrapMode="none">
                 {props.config().sections.length === 0 ? "  No sections configured" : "  No models in current sections"}
               </text>
             }
@@ -291,7 +341,7 @@ function Sidebar(props: {
             {sections().sections.map((section, index) => (
               <box flexDirection="column" marginTop={index > 0 ? 1 : 0}>
                 <box flexDirection="row" justifyContent="space-between" onMouseDown={() => toggleSection(section)}>
-                  <text fg={palette().muted} wrapMode="none">
+                  <text fg={palette().heading} wrapMode="none">
                     <b>
                       {isSectionCollapsed(section) ? "▶" : "▼"} {section.title}
                     </b>
@@ -301,7 +351,7 @@ function Sidebar(props: {
                   </text>
                 </box>
                 <Show when={!isSectionCollapsed(section)}>
-                  {section.rows.map((row) => renderRow(row, props.config().columns, palette()))}
+                  {section.rows.map((row) => renderRow(row, props.config().columns, palette(), section.iconSlots, iconOptions()))}
                   <Show when={section.rows.length === 0}>
                     <text fg={palette().faint} wrapMode="none">
                       {"   (empty)"}
@@ -395,7 +445,7 @@ const setup = async (context: TuiV2Context) => {
       const modelCount = Object.keys(result.state.models).length;
       const alertEntries = result.alerts ?? [];
       if (!result.isInitial && alertEntries.length > 0) {
-        const lines = alertEntries.slice(0, 5).map(changeLine);
+        const lines = alertEntries.slice(0, 5).map((entry: any) => changeLine(entry, cfg.icons?.glyphs));
         if (alertEntries.length > 5) lines.push(`… +${alertEntries.length - 5} more`);
         const bad = alertEntries.some(
           (entry: any) =>

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const PLUGIN_VERSION = "0.1.0";
+export const PLUGIN_VERSION = "0.1.1";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -14,6 +14,19 @@ export const VALID_PLANS = ["go", "go-plus", "go-teams"];
 export const PLAN_KEYS = ["go", "go-plus", "go-teams"];
 export const VALID_COLUMNS = ["mult", "name", "limit", "price", "context"];
 export const VALID_SORTS = ["burn", "name", "limit", "config", "new", "changed"];
+export const VALID_NAME_TRUNCATE = ["smart", "middle", "end"];
+export const VALID_ICON_MODES = ["single", "multiple"];
+export const ICON_KEYS = ["missing", "active", "new", "changed", "no-limit"];
+export const DEFAULT_ICON_PRIORITY = ["missing", "active", "new", "changed", "no-limit"];
+export const DEFAULT_ICON_GLYPHS = {
+  active: "●",
+  new: "✦",
+  up: "↑",
+  down: "↓",
+  changed: "~",
+  "no-limit": "∞",
+  missing: "⚠",
+};
 export const BUILTIN_LISTS = [
   "all",
   "new",
@@ -52,8 +65,23 @@ export const DEFAULT_CONFIG = {
   sections: DEFAULT_SECTIONS,
   lists: {},
   columns: ["mult", "name", "limit"],
-  nameMaxChars: 26,
+  name: {
+    maxChars: 24,
+    truncate: "smart",
+    activeBold: true,
+  },
+  icons: {
+    mode: "single",
+    priority: [...DEFAULT_ICON_PRIORITY],
+    gap: " ",
+    glyphs: { ...DEFAULT_ICON_GLYPHS },
+  },
   colors: {
+    heading: "muted",
+    name: "text",
+    active: "accent",
+    detail: "muted",
+    faint: "faint",
     goodUpTo: 1.5,
     warnUpTo: 5,
     good: "success",
@@ -247,10 +275,76 @@ export function normalizeConfig(raw) {
     }
   }
 
-  if (source.nameMaxChars !== undefined) {
-    const n = finiteNumber(source.nameMaxChars);
-    if (n !== null && n >= 4 && n <= 80) config.nameMaxChars = Math.floor(n);
-    else warnings.push("nameMaxChars must be between 4 and 80, using default");
+  if (source.name !== undefined || source.nameMaxChars !== undefined) {
+    const nameSource = isObject(source.name) ? source.name : {};
+    if (source.name !== undefined && !isObject(source.name)) {
+      warnings.push("name must be an object, using default");
+    }
+    if (nameSource.maxChars !== undefined) {
+      const n = finiteNumber(nameSource.maxChars);
+      if (n !== null && n >= 4 && n <= 80) config.name.maxChars = Math.floor(n);
+      else warnings.push("name.maxChars must be between 4 and 80, using default");
+    } else if (source.nameMaxChars !== undefined) {
+      // Legacy alias from v0.1.0.
+      const n = finiteNumber(source.nameMaxChars);
+      if (n !== null && n >= 4 && n <= 80) config.name.maxChars = Math.floor(n);
+      else warnings.push("nameMaxChars must be between 4 and 80, using default");
+    }
+    if (nameSource.truncate !== undefined) {
+      if (VALID_NAME_TRUNCATE.includes(nameSource.truncate)) config.name.truncate = nameSource.truncate;
+      else warnings.push(`name.truncate must be one of ${VALID_NAME_TRUNCATE.join(", ")}`);
+    }
+    if (nameSource.activeBold !== undefined) {
+      if (typeof nameSource.activeBold === "boolean") config.name.activeBold = nameSource.activeBold;
+      else warnings.push("name.activeBold must be a boolean, using default");
+    }
+  }
+
+  if (source.icons !== undefined) {
+    if (!isObject(source.icons)) {
+      warnings.push("icons must be an object, using default");
+    } else {
+      const icons = source.icons;
+      if (icons.mode !== undefined) {
+        if (VALID_ICON_MODES.includes(icons.mode)) config.icons.mode = icons.mode;
+        else warnings.push(`icons.mode must be one of ${VALID_ICON_MODES.join(", ")}`);
+      }
+      if (icons.priority !== undefined) {
+        if (!Array.isArray(icons.priority)) {
+          warnings.push("icons.priority must be an array, using default");
+        } else {
+          const clean = [];
+          for (const key of icons.priority) {
+            if (ICON_KEYS.includes(key)) {
+              if (!clean.includes(key)) clean.push(key);
+            } else {
+              warnings.push(`Unknown icon key "${key}" ignored`);
+            }
+          }
+          if (clean.length === 0) warnings.push("icons.priority is empty, using default");
+          else config.icons.priority = clean;
+        }
+      }
+      if (icons.gap !== undefined) {
+        if (typeof icons.gap === "string" && icons.gap.length <= 4) config.icons.gap = icons.gap;
+        else warnings.push("icons.gap must be a string of at most 4 characters, using default");
+      }
+      if (icons.glyphs !== undefined) {
+        if (!isObject(icons.glyphs)) {
+          warnings.push("icons.glyphs must be an object, using default");
+        } else {
+          for (const key of Object.keys(DEFAULT_ICON_GLYPHS)) {
+            if (icons.glyphs[key] === undefined) continue;
+            const glyph = icons.glyphs[key];
+            if (typeof glyph === "string" && glyph.length > 0 && Array.from(glyph).length <= 4) {
+              config.icons.glyphs[key] = glyph;
+            } else {
+              warnings.push(`icons.glyphs.${key} must be a non-empty string of at most 4 characters`);
+            }
+          }
+        }
+      }
+    }
   }
 
   if (isObject(source.colors)) {
@@ -268,7 +362,7 @@ export function normalizeConfig(raw) {
       config.colors.goodUpTo = config.colors.warnUpTo;
       config.colors.warnUpTo = tmp;
     }
-    for (const key of ["good", "warning", "bad"]) {
+    for (const key of ["heading", "name", "active", "detail", "faint", "good", "warning", "bad"]) {
       if (colors[key] !== undefined) {
         if (typeof colors[key] === "string" && colors[key].trim()) config.colors[key] = colors[key].trim();
         else warnings.push(`colors.${key} must be a color name or hex string, using default`);
@@ -698,6 +792,50 @@ export function clipText(text, max) {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
+function middleTruncate(name, max, ellipsis = "…") {
+  const available = max - ellipsis.length;
+  if (available <= 1) return name.slice(0, Math.max(1, max));
+  const headLen = Math.ceil(available * 0.55);
+  const tailLen = available - headLen;
+  const head = name.slice(0, headLen).trimEnd();
+  const tail = name.slice(name.length - tailLen).trimStart();
+  return `${head}${ellipsis}${tail}`;
+}
+
+// Truncate a model name while trying to keep the trailing words people use to
+// tell models apart (`Fast`, `Free`, `Pro`, `1214`, ...). Falls back to a
+// balanced middle cut when the suffix alone is too long.
+export function truncateModelName(name, config) {
+  const value = String(name ?? "");
+  const max = config?.name?.maxChars ?? 24;
+  const mode = config?.name?.truncate ?? "smart";
+  const ellipsis = "…";
+  if (value.length <= max) return value;
+  if (mode === "end" || max < 4) return clipText(value, max);
+
+  if (mode === "middle") {
+    return middleTruncate(value, max, ellipsis);
+  }
+
+  const words = value.trim().split(/\s+/);
+  if (words.length < 2) return middleTruncate(value, max, ellipsis);
+
+  const lastWord = words[words.length - 1];
+  const suffixBudget = Math.max(lastWord.length, Math.floor(max * 0.4));
+  let suffix = "";
+  for (let i = words.length - 1; i >= 1; i -= 1) {
+    const candidate = words.slice(i).join(" ");
+    if (candidate.length <= suffixBudget) suffix = candidate;
+    else break;
+  }
+  if (!suffix) suffix = lastWord;
+  const headBudget = max - ellipsis.length - suffix.length;
+  if (headBudget < 3) return middleTruncate(value, max, ellipsis);
+  const head = value.slice(0, headBudget).trimEnd();
+  if (!head) return middleTruncate(value, max, ellipsis);
+  return `${head}${ellipsis}${suffix}`;
+}
+
 export function formatMultiplier(mult) {
   if (mult === null || mult === undefined || !Number.isFinite(mult)) return "?";
   if (mult === 0) return "0.0x";
@@ -933,6 +1071,40 @@ function sortViews(views, sort, history, { nowMs, withinDays }) {
   return list;
 }
 
+function buildRowIcons(flags, config) {
+  const iconsConfig = config.icons ?? DEFAULT_CONFIG.icons;
+  const glyphs = { ...DEFAULT_ICON_GLYPHS, ...(iconsConfig.glyphs ?? {}) };
+  const priority = Array.isArray(iconsConfig.priority) ? iconsConfig.priority : DEFAULT_ICON_PRIORITY;
+  const mode = iconsConfig.mode === "multiple" ? "multiple" : "single";
+
+  const applicable = new Map();
+  if (flags.missing) {
+    applicable.set("missing", { key: "missing", glyph: glyphs.missing, colorKey: "warn" });
+  } else {
+    if (flags.active) {
+      applicable.set("active", { key: "active", glyph: glyphs.active, colorKey: "active" });
+    }
+    if (flags.isNew) {
+      applicable.set("new", { key: "new", glyph: glyphs.new, colorKey: "accent" });
+    }
+    if (flags.change) {
+      const direction = flags.change.direction;
+      const glyph = direction === "up" ? glyphs.up : direction === "down" ? glyphs.down : glyphs.changed;
+      applicable.set("changed", {
+        key: "changed",
+        glyph,
+        colorKey: flags.change.tone ?? "warn",
+      });
+    }
+    if (flags.noLimit) {
+      applicable.set("no-limit", { key: "no-limit", glyph: glyphs["no-limit"], colorKey: "faint" });
+    }
+  }
+
+  const ordered = priority.filter((key) => applicable.has(key)).map((key) => applicable.get(key));
+  return mode === "multiple" ? ordered : ordered.slice(0, 1);
+}
+
 function rowFromView(view, { config, now, withinDays, history, list }) {
   const modelHistory = historyForModel(history, view.id);
   const latestAny = latestChange(modelHistory, now, withinDays, ["price", "limit"]);
@@ -946,14 +1118,35 @@ function rowFromView(view, { config, now, withinDays, history, list }) {
         : list === "new" || list === "no-limit"
           ? null
           : latestAny;
+  const changeInfo = change
+    ? {
+        at: change.at,
+        kind: change.kind,
+        field: change.field,
+        old: change.old,
+        new: change.new,
+        direction: change.direction,
+        tone: changeTone(change),
+      }
+    : null;
   return {
     id: view.id,
-    name: clipText(view.name, config.nameMaxChars),
+    name: truncateModelName(view.name, config),
     fullName: view.name,
     type: view.type,
     active: view.isActive,
     isNew: view.isNew,
     noLimit: view.noLimit,
+    icons: buildRowIcons(
+      {
+        missing: false,
+        active: view.isActive,
+        isNew: view.isNew,
+        noLimit: view.noLimit,
+        change: changeInfo,
+      },
+      config
+    ),
     multValue: view.multValue,
     multText: view.multText,
     limit: view.limit,
@@ -961,17 +1154,7 @@ function rowFromView(view, { config, now, withinDays, history, list }) {
     priceText: view.priceText,
     contextText: view.contextText,
     colorClass: view.colorClass,
-    change: change
-      ? {
-          at: change.at,
-          kind: change.kind,
-          field: change.field,
-          old: change.old,
-          new: change.new,
-          direction: change.direction,
-          tone: changeTone(change),
-        }
-      : null,
+    change: changeInfo,
     _configIndex: view._configIndex,
     _latestChangeAt: change ? Date.parse(change.at) : null,
   };
@@ -980,12 +1163,13 @@ function rowFromView(view, { config, now, withinDays, history, list }) {
 function missingRow(id, config) {
   return {
     id,
-    name: clipText(`? ${id}`, config.nameMaxChars),
+    name: truncateModelName(`? ${id}`, config),
     fullName: id,
     missing: true,
     active: false,
     isNew: false,
     noLimit: false,
+    icons: buildRowIcons({ missing: true }, config),
     multValue: null,
     multText: "?",
     limit: null,
@@ -1105,6 +1289,7 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
     const showEmpty = section.showEmpty === true;
 
     if (finalRows.length > 0 || showEmpty) {
+      const iconSlots = Math.max(1, ...finalRows.map((row) => (Array.isArray(row.icons) ? row.icons.length : 0)));
       sections.push({
         key: `${index}:${list}`,
         index,
@@ -1114,6 +1299,7 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
         collapsed: section.collapsed === true,
         rows: finalRows,
         hiddenCount: truncated ? merged.length - limit : 0,
+        iconSlots,
       });
       totalRows += finalRows.length;
     }

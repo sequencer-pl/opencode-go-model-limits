@@ -18,6 +18,7 @@ import {
   pruneHistory,
   resolveConfigPath,
   resolveDataDir,
+  truncateModelName,
   DEFAULT_CONFIG,
 } from "../src/core.js";
 
@@ -150,7 +151,14 @@ test("normalizeConfig validates values and reports warnings", () => {
     new: { withinDays: -1 },
     outputWeight: "x",
     columns: ["limit", "name", "limit", "bogus"],
-    colors: { goodUpTo: 9, warnUpTo: 2, good: 123 },
+    name: { maxChars: 99, truncate: "weird", activeBold: "yes" },
+    icons: {
+      mode: "weird",
+      priority: ["bogus", "new", "new"],
+      gap: "toolong",
+      glyphs: { active: "", new: 123, up: "▲", bogus: "x" },
+    },
+    colors: { goodUpTo: 9, warnUpTo: 2, good: 123, heading: 42, name: "accent", detail: "muted" },
     history: { retentionDays: 0, maxEntries: 0 },
     alerts: { toastOnLimitChange: "yes" },
     lists: { new: ["x"], bad: "nope", empty: [1, "glm-5.3"] },
@@ -162,9 +170,21 @@ test("normalizeConfig validates values and reports warnings", () => {
   assert.equal(config.new.withinDays, 14);
   assert.equal(config.outputWeight, 0.3);
   assert.deepEqual(config.columns, ["limit", "name"]);
+  assert.equal(config.name.maxChars, 24);
+  assert.equal(config.name.truncate, "smart");
+  assert.equal(config.name.activeBold, true);
+  assert.equal(config.icons.mode, "single");
+  assert.deepEqual(config.icons.priority, ["new"]);
+  assert.equal(config.icons.gap, " ");
+  assert.equal(config.icons.glyphs.active, "●");
+  assert.equal(config.icons.glyphs.new, "✦");
+  assert.equal(config.icons.glyphs.up, "▲");
   assert.equal(config.colors.goodUpTo, 2);
   assert.equal(config.colors.warnUpTo, 9);
   assert.equal(config.colors.good, "success");
+  assert.equal(config.colors.heading, "muted");
+  assert.equal(config.colors.name, "accent");
+  assert.equal(config.colors.detail, "muted");
   assert.equal(config.history.retentionDays, 90);
   assert.equal(config.history.maxEntries, 1000);
   assert.equal(config.alerts.toastOnLimitChange, true);
@@ -173,6 +193,33 @@ test("normalizeConfig validates values and reports warnings", () => {
   assert.ok(warnings.some((w) => w.includes("Unknown plan")));
   assert.ok(warnings.some((w) => w.includes("conflicts with a built-in list")));
   assert.ok(warnings.some((w) => w.includes("unknown list")));
+  assert.ok(warnings.some((w) => w.includes("icons.mode")));
+  assert.ok(warnings.some((w) => w.includes("Unknown icon key")));
+  assert.ok(warnings.some((w) => w.includes("icons.glyphs.active")));
+});
+
+test("name config supports v0.1.0 nameMaxChars alias and full options", () => {
+  const legacy = normalizeConfig({ nameMaxChars: 30 });
+  assert.equal(legacy.config.name.maxChars, 30);
+  assert.equal(legacy.config.name.truncate, "smart");
+  assert.equal(legacy.config.name.activeBold, true);
+
+  const full = normalizeConfig({
+    name: { maxChars: 32, truncate: "middle", activeBold: false },
+    icons: {
+      mode: "multiple",
+      priority: ["changed", "active", "new", "no-limit", "missing"],
+      gap: "  ",
+      glyphs: { active: "▶", new: "★", up: "△", down: "▽", changed: "*", "no-limit": "∅", missing: "!" },
+    },
+  });
+  assert.deepEqual(full.warnings, []);
+  assert.deepEqual(full.config.name, { maxChars: 32, truncate: "middle", activeBold: false });
+  assert.equal(full.config.icons.mode, "multiple");
+  assert.deepEqual(full.config.icons.priority, ["changed", "active", "new", "no-limit", "missing"]);
+  assert.equal(full.config.icons.gap, "  ");
+  assert.equal(full.config.icons.glyphs.active, "▶");
+  assert.equal(full.config.icons.glyphs["no-limit"], "∅");
 });
 
 test("normalizeApiModels rejects malformed payloads and skips broken entries", () => {
@@ -391,8 +438,125 @@ test("formatters", () => {
   assert.equal(formatPrice(m), "$0.15/$0.6");
 });
 
+test("truncateModelName smart mode keeps distinguishing suffixes", () => {
+  const cfg = (name) => baseConfig({ name });
+  assert.equal(
+    truncateModelName("DeepSeek V4.1 Flash 1214", cfg({ maxChars: 24, truncate: "smart" })),
+    "DeepSeek V4.1 Flash 1214"
+  );
+  assert.equal(
+    truncateModelName("DeepSeek V4.1 Flash 1214 Fast", cfg({ maxChars: 26, truncate: "smart" })),
+    "DeepSeek V4.1 Fl…1214 Fast"
+  );
+  assert.equal(
+    truncateModelName("DeepSeek V4.1 Flash 1214", cfg({ maxChars: 22, truncate: "smart" })),
+    "DeepSeek V4.1 Fla…1214"
+  );
+  assert.equal(
+    truncateModelName("Kimi K3.1 Pro Fast", cfg({ maxChars: 16, truncate: "smart" })),
+    "Kimi K3.1 P…Fast"
+  );
+
+  assert.equal(
+    truncateModelName("DeepSeek V4.1 Flash 1214 Fast", cfg({ maxChars: 26, truncate: "end" })),
+    "DeepSeek V4.1 Flash 1214 …"
+  );
+  const middle = truncateModelName("DeepSeek V4.1 Flash 1214 Fast", cfg({ maxChars: 26, truncate: "middle" }));
+  assert.ok(middle.length <= 26);
+  assert.ok(middle.includes("…"));
+  assert.ok(middle.startsWith("DeepSeek"));
+  assert.ok(middle.endsWith("Fast"));
+
+  // A single very long token falls back to a balanced middle cut.
+  const longToken = truncateModelName("Supercalifragilisticexpialidocious", cfg({ maxChars: 14, truncate: "smart" }));
+  assert.ok(longToken.length <= 14);
+  assert.ok(longToken.includes("…"));
+});
+
+test("row icons use single-mode priority, multiple mode and custom glyphs", () => {
+  const cfg = baseConfig({
+    new: { withinDays: 30 },
+    sections: [
+      { list: "no-limit", title: "No limit" },
+      { list: "new", title: "New" },
+    ],
+  });
+  const state = applyFetch({ state: initialState(), models: models(), config: cfg, now: NOW }).state;
+  const built = buildSections({
+    state,
+    config: cfg,
+    activeModel: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" },
+    now: NOW,
+  });
+  const noLimit = built.sections[0];
+  const beam = noLimit.rows.find((r) => r.id === "beam-contributor");
+  // beam is both new (24 days < 30) and no-limit; default priority puts new first.
+  assert.deepEqual(beam.icons.map((i) => [i.key, i.glyph]), [["new", "✦"]]);
+  assert.equal(noLimit.iconSlots, 1);
+
+  const newSection = built.sections[1];
+  const activeRow = newSection.rows.find((r) => r.id === "deepseek-v4.1-flash");
+  assert.deepEqual(activeRow.icons.map((i) => [i.key, i.glyph]), [["active", "●"]]);
+
+  // Swap priority: no-limit wins over new in single mode.
+  const noLimitFirst = baseConfig({
+    new: { withinDays: 30 },
+    icons: { mode: "single", priority: ["no-limit", "new", "changed", "active", "missing"] },
+    sections: [{ list: "no-limit", title: "No limit" }],
+  });
+  const built2 = buildSections({
+    state: applyFetch({ state: initialState(), models: models(), config: noLimitFirst, now: NOW }).state,
+    config: noLimitFirst,
+    now: NOW,
+  });
+  const beam2 = built2.sections[0].rows.find((r) => r.id === "beam-contributor");
+  assert.deepEqual(beam2.icons.map((i) => [i.key, i.glyph]), [["no-limit", "∞"]]);
+
+  // Multiple mode shows every applicable icon in priority order and reserves slots.
+  const multiple = baseConfig({
+    new: { withinDays: 30 },
+    icons: {
+      mode: "multiple",
+      priority: ["active", "new", "no-limit", "changed", "missing"],
+      gap: " ",
+      glyphs: { active: "▶", new: "★", up: "△", down: "▽", changed: "*", "no-limit": "∅", missing: "!" },
+    },
+    sections: [
+      { list: "no-limit", title: "No limit" },
+      { list: "new", title: "New" },
+    ],
+  });
+  const state3 = applyFetch({ state: initialState(), models: models(), config: multiple, now: NOW }).state;
+  const built3 = buildSections({
+    state: state3,
+    config: multiple,
+    activeModel: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" },
+    now: NOW,
+  });
+  const noLimit3 = built3.sections[0];
+  const beam3 = noLimit3.rows.find((r) => r.id === "beam-contributor");
+  assert.deepEqual(beam3.icons.map((i) => [i.key, i.glyph]), [
+    ["new", "★"],
+    ["no-limit", "∅"],
+  ]);
+  assert.equal(noLimit3.iconSlots, 2);
+  const active3 = built3.sections[1].rows.find((r) => r.id === "deepseek-v4.1-flash");
+  assert.deepEqual(active3.icons.map((i) => [i.key, i.glyph]), [
+    ["active", "▶"],
+    ["new", "★"],
+  ]);
+});
+
 test("DEFAULT_CONFIG is stable for fresh installs", () => {
   assert.equal(DEFAULT_CONFIG.baseline, "min");
   assert.equal(DEFAULT_CONFIG.plan, "go");
   assert.deepEqual(DEFAULT_CONFIG.columns, ["mult", "name", "limit"]);
+  assert.deepEqual(DEFAULT_CONFIG.name, { maxChars: 24, truncate: "smart", activeBold: true });
+  assert.equal(DEFAULT_CONFIG.icons.mode, "single");
+  assert.deepEqual(DEFAULT_CONFIG.icons.priority, ["missing", "active", "new", "changed", "no-limit"]);
+  assert.equal(DEFAULT_CONFIG.icons.glyphs.active, "●");
+  assert.equal(DEFAULT_CONFIG.colors.heading, "muted");
+  assert.equal(DEFAULT_CONFIG.colors.name, "text");
+  assert.equal(DEFAULT_CONFIG.colors.active, "accent");
+  assert.equal(DEFAULT_CONFIG.colors.detail, "muted");
 });

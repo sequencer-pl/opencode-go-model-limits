@@ -11,29 +11,32 @@ No API keys, cookies or workspace configuration are needed.
 ▼ Go Models                      go · 10:12
 
   Favorites · 4
-  ● ✦ 1.0x DeepSeek V4.1 Flash 1214   $100
-      4.1x GLM-5.3                    $200
-      5.1x GPT-6 Luna                  $15
-      0.5x Hy4.1 flash                $100
+  ● 1.0x DeepSeek V4.1 Flash 1214   $100
+    4.1x GLM-5.3                    $200
+    5.1x GPT-6 Luna                  $15
+    0.5x Hy4.1 flash                $100
 
   New · 8
-    ✦ 13x Kimi K3.2 Flash              $15
-    ✦ 2.5x SubQ Savant 1.4             $30
+    ✦ 13x Kimi K3.2 Flash            $15
+    ✦ 2.5x SubQ Savant 1.4           $30
+    ✦ 2.5x SubQ Savant 1.5           $30
     …
 
   Price changed · 1
-    ↑ 4.1x GLM-5.3                      $200
+    ↑ 4.1x GLM-5.3                   $200
 
   No limit · 2
-    ∞ 0.0x Beam Contributor            free
-    ∞ 0.0x Iceman Contributor Free     free
+    ∞ 0.0x Beam Contributor          free
+    ∞ 0.0x Iceman Contributor Free   free
 
-  All · 24 rows                        ▸
+  All · 24 rows                      ▸
 ```
 
-`●` is the currently selected Go model, `✦` marks a new model (release date within the
-configured window), `↑` / `↓` / `~` mark a recent price or limit change, and `∞` marks a
-model that does not consume the Go allowance.
+Icons: `●` selected Go model, `✦` new model (release date within the configured
+window), `↑` / `↓` / `~` recent price or limit change, `∞` model that does not consume
+the Go allowance, `⚠` unknown custom-list entry. With the default `single` icon mode
+the highest-priority icon is shown; `multiple` mode shows every applicable icon.
+The selected model's name is also bold and accent-colored by default.
 
 ## Requirements
 
@@ -101,13 +104,36 @@ comments and trailing commas is fine). Every key is optional; defaults are shown
     // "favorites": ["deepseek-v4.1-flash", "glm-5.3"]
   },
   "columns": ["mult", "name", "limit"], // also: "price", "context"
-  "nameMaxChars": 26,
+  "name": {
+    "maxChars": 24,                // 4..80 (legacy alias: top-level nameMaxChars)
+    "truncate": "smart",           // "smart" | "middle" | "end"
+    "activeBold": true             // bold the selected model's name
+  },
+  "icons": {
+    "mode": "single",              // "single" (one priority icon) | "multiple"
+    "priority": ["missing", "active", "new", "changed", "no-limit"],
+    "gap": " ",                    // separator after/between icons, max 4 characters
+    "glyphs": {
+      "active": "●",
+      "new": "✦",
+      "up": "↑",
+      "down": "↓",
+      "changed": "~",
+      "no-limit": "∞",
+      "missing": "⚠"
+    }
+  },
   "colors": {
-    "goodUpTo": 1.5,
-    "warnUpTo": 5,
+    "heading": "muted",            // section headers
+    "name": "text",                // normal model names
+    "active": "accent",            // selected model name and icon
+    "detail": "muted",             // limit, price, context
+    "faint": "faint",              // counts, empty rows, "+N more"
     "good": "success",             // theme color name or #rrggbb
     "warning": "warning",
-    "bad": "error"
+    "bad": "error",
+    "goodUpTo": 1.5,               // multiplier thresholds for good/warning
+    "warnUpTo": 5
   },
   "history": {
     "changedWithinDays": 14,       // window for changed-* lists and row markers
@@ -126,6 +152,60 @@ Set `OPENCODE_GO_MODELS_CONFIG` to use a different config file, or
 
 The config is re-read on every refresh (automatic or `/go-models refresh`), so edits
 apply without restarting OpenCode.
+
+### Model names
+
+`name.maxChars` caps the displayed name. `name.truncate` picks how it is shortened:
+
+- `smart` (default): keeps the trailing word(s) that distinguish models (`Fast`, `Free`,
+  `Pro`, `1214`, ...) when they fit in roughly 40% of the width, and cuts the middle:
+  `DeepSeek V4.1 Flash 1214 Fast` → `DeepSeek V4.1 Fl…1214 Fast`.
+- `middle`: a balanced middle cut, half prefix and half suffix.
+- `end`: classic end truncation (keeps the beginning only).
+
+If the last word itself is too long for `smart`, it falls back to `middle`.
+`name.activeBold` controls whether the selected model's name is rendered in bold
+(default `true`).
+
+### Icons
+
+Each row can carry several applicable icons: `missing` (unknown custom-list entry),
+`active` (selected model), `new` (release date inside `new.withinDays`), `changed`
+(price or limit changed inside the window) and `no-limit` (free model / no allowance).
+
+- `icons.mode: "single"` (default) shows only the first applicable icon according to
+  `icons.priority`; `multiple` shows every applicable icon in that order, separated by
+  `icons.gap`, and aligns the multiplier column using the widest row in the section.
+- `icons.priority` accepts any subset of `missing`, `active`, `new`, `changed`,
+  `no-limit`. Default order: `missing`, `active`, `new`, `changed`, `no-limit`.
+  For example with the default, a new free model shows `✦` (not `∞`), while an active
+  new model shows `●` (its name is still accent-colored and bold).
+- `icons.glyphs` overrides any individual glyph (`active`, `new`, `up`, `down`,
+  `changed`, `no-limit`, `missing`); values must be 1–4 characters.
+- `icons.gap` is appended after each icon and joins icons in `multiple` mode
+  (default one space, at most 4 characters).
+
+### Colors
+
+All color values accept a theme role name (`text`, `muted`, `faint`, `accent`,
+`success`, `warning`, `error`, `good`, `bad`) or a `#rrggbb` hex color.
+
+| Role      | Default | Used for                                             |
+| --------- | ------- | ---------------------------------------------------- |
+| `heading` | `muted` | Section headers                                      |
+| `name`    | `text`  | Normal model names                                   |
+| `active`  | `accent`| Selected model name and `active` icon                |
+| `detail`  | `muted` | Limit, price and context columns                     |
+| `faint`   | `faint` | Counts, empty rows, `+N more`, no-limit icon         |
+| `good`    | `success` | Low burn multiplier, good price/limit changes       |
+| `warning` | `warning` | Middle burn multiplier and medium change indicators |
+| `bad`     | `error` | High burn multiplier, bad price/limit changes        |
+
+`colors.goodUpTo` and `colors.warnUpTo` set the multiplier thresholds for `good` and
+`warning`; values above `warnUpTo` use `bad`. The defaults keep the data-first look:
+muted section headers, primary-colored model names and a single accent+bold selected
+row. For an OpenCode-like hierarchy set e.g. `heading: "text"`, `name: "muted"`,
+`detail: "faint"`.
 
 ### Sections
 

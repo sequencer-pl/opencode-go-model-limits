@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import type { RGBA } from "@opentui/core";
-import { Show, createEffect, createMemo, createSignal } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import {
   buildInsights,
   buildSections,
@@ -25,11 +25,13 @@ import {
   setConfigValue,
   toggleModelInList,
   VALID_COLUMNS,
+  VALID_ACTIVE_PEAK_MODES,
   VALID_ICON_MODES,
   ICON_KEYS,
   VALID_NAME_TRUNCATE,
   VALID_PALETTE_SCALES,
   VALID_PALETTES,
+  VALID_PEAK_MODES,
   VALID_PLANS,
   VALID_SORTS,
 } from "./core.js";
@@ -296,14 +298,18 @@ function Sidebar(props: {
     slotWidth: maxGlyphChars() + iconGap().length,
     activeBold: props.config().name?.activeBold !== false,
   });
-  const sections = createMemo(() =>
-    buildSections({
+  const [clockTick, setClockTick] = createSignal(0);
+  const clockTimer = setInterval(() => setClockTick((value) => value + 1), 60000);
+  onCleanup(() => clearInterval(clockTimer));
+  const sections = createMemo(() => {
+    clockTick();
+    return buildSections({
       state: props.state(),
       config: props.config(),
       activeModel: props.context.ui.model.current(),
       now: Date.now(),
-    })
-  );
+    });
+  });
 
   const panelCollapsed = () => props.store().panelCollapsed === true;
 
@@ -484,15 +490,19 @@ function InsightsPanel(props: {
   const [selectedDetailId, setSelectedDetailId] = createSignal<string | null>(null);
 
   const range = () => INSIGHTS_RANGES[rangeIndex()] ?? INSIGHTS_RANGES[1];
-  const data = createMemo(() =>
-    buildInsights({
+  const [clockTick, setClockTick] = createSignal(0);
+  const clockTimer = setInterval(() => setClockTick((value) => value + 1), 60000);
+  onCleanup(() => clearInterval(clockTimer));
+  const data = createMemo(() => {
+    clockTick();
+    return buildInsights({
       state: props.state(),
       config: props.config(),
       activeModel: props.context.ui.model.current(),
       now: Date.now(),
       rangeDays: range().days,
-    })
-  );
+    });
+  });
   const details = () => data().details;
   const cursorIndex = () => {
     const list = details();
@@ -596,6 +606,29 @@ function InsightsPanel(props: {
     if (usage["go-plus"] !== null && usage["go-plus"] !== undefined) parts.push(`go-plus ${formatLimit(usage["go-plus"])}`);
     if (usage["go-teams"] !== null && usage["go-teams"] !== undefined) parts.push(`go-teams ${formatLimit(usage["go-teams"])}`);
     return parts.join(" · ") || "no allowance";
+  };
+
+  const formulaText = (weights: any) => {
+    if (!weights) return "—";
+    const parts = [`in×${weights.input}`, `out×${weights.output}`];
+    if (weights.cacheRead) parts.push(`cacheR×${weights.cacheRead}`);
+    if (weights.cacheWrite) parts.push(`cacheW×${weights.cacheWrite}`);
+    return parts.join(" + ");
+  };
+
+  const effectiveBlendedText = (detail: any) => {
+    const info = detail.pricing;
+    if (!info) return formatPriceValue(detail.blended);
+    const weights = info.weights;
+    const prices = info.effective;
+    const parts = [`${weights.input}×${formatPriceValue(prices.input)}`, `${weights.output}×${formatPriceValue(prices.output)}`];
+    if (weights.cacheRead > 0) {
+      parts.push(`${weights.cacheRead}×${formatPriceValue(prices.cacheRead ?? prices.input)}${info.cacheReadFallback ? "*" : ""}`);
+    }
+    if (weights.cacheWrite > 0) {
+      parts.push(`${weights.cacheWrite}×${formatPriceValue(prices.cacheWrite ?? prices.input)}${info.cacheWriteFallback ? "*" : ""}`);
+    }
+    return `${parts.join(" + ")} = ${formatPriceValue(detail.blended)} / 1M`;
   };
 
   const footerKeys = () => {
@@ -747,7 +780,14 @@ function InsightsPanel(props: {
           {kv("plan", data().summary.plan)}
           {kv("baseline", data().summary.baseline)}
           {kv("resolved baseline", `${data().summary.baselineId ?? "—"}${data().summary.baselineBurn ? ` (burn ${Number(data().summary.baselineBurn).toFixed(6)})` : ""}`)}
-          {kv("blended formula", `input + ${data().summary.outputWeight} × output`)}
+          {kv("blended formula", formulaText(data().summary.pricing))}
+          {kv("peak mode", `${data().summary.pricing.peak}${data().summary.pricing.peak === "off" ? " (base prices)" : ""}`)}
+          {kv(
+            "context tokens",
+            data().summary.pricing.contextTokens === null
+              ? "off (base tier)"
+              : `${data().summary.pricing.contextTokens} (apply tier overrides)`
+          )}
           {kv("show types", data().summary.showTypes.join(", "))}
           <text fg={palette().heading} wrapMode="none">
             <b>{"Catalog"}</b>
@@ -845,10 +885,20 @@ function InsightsPanel(props: {
                 <text fg={palette().heading} wrapMode="none">
                   <b>{"Formula"}</b>
                 </text>
+                {kv("weights", formulaText(detail().pricing?.weights))}
                 {kv(
-                  "blended /1M",
-                  `${formatPriceValue(detail().input)} + ${props.config().outputWeight} × ${formatPriceValue(detail().output)} = ${formatPriceValue(detail().blended)}`
+                  "context tier",
+                  detail().pricing?.contextTier
+                    ? `applied (${detail().pricing.contextTier}) at ${detail().pricing.contextTokens} tokens`
+                    : `base (contextTokens ${detail().pricing?.contextTokens === null ? "off" : String(detail().pricing?.contextTokens)})`
                 )}
+                {kv(
+                  "peak factor",
+                  `${detail().pricing?.peakMode ?? "off"} · ×${Number(detail().pricing?.peakFactor ?? 1).toFixed(4)}${
+                    detail().peakActive ? " · active" : ""
+                  }${detail().pricing?.hasPeakRules ? "" : " (no peak rules)"}`
+                )}
+                {kv("blended /1M", effectiveBlendedText(detail()))}
                 {kv("monthly limit", detail().limitText)}
                 {kv(
                   "burn",
@@ -870,20 +920,31 @@ function InsightsPanel(props: {
                 <text fg={palette().heading} wrapMode="none">
                   <b>{"Prices & limits"}</b>
                 </text>
-                {kv("input / output", `${formatPriceValue(detail().input)} / ${formatPriceValue(detail().output)} per 1M`)}
+                {kv(
+                  "base in / out",
+                  `${formatPriceValue(detail().pricing?.base?.input)} / ${formatPriceValue(detail().pricing?.base?.output)} per 1M`
+                )}
+                {kv(
+                  "effective in/out",
+                  `${formatPriceValue(detail().pricing?.effective?.input)} / ${formatPriceValue(detail().pricing?.effective?.output)} per 1M`
+                )}
                 {kv(
                   "cache",
                   `read ${
-                    detail().cacheRead !== null && detail().cacheRead !== undefined
-                      ? formatPriceValue(detail().cacheRead)
+                    detail().pricing?.base?.cacheRead !== null && detail().pricing?.base?.cacheRead !== undefined
+                      ? formatPriceValue(detail().pricing.base.cacheRead)
                       : "—"
-                  } · write ${detail().cacheWrite ? "configured" : "—"}`
+                  } · write ${
+                    detail().pricing?.base?.cacheWrite !== null && detail().pricing?.base?.cacheWrite !== undefined
+                      ? formatPriceValue(detail().pricing.base.cacheWrite)
+                      : "—"
+                  }`
                 )}
                 {kv("monthly limits", monthlyLimitsText(detail().monthlyUsage))}
                 {kv(
                   "price rules",
-                  `${detail().multipliers ? "peak multipliers" : "no peak rules"} · ${
-                    detail().inputOverrides || detail().outputOverrides ? "context tiers" : "no tiers"
+                  `${detail().pricing?.hasPeakRules ? "peak rules configured" : "no peak rules"} · ${
+                    detail().inputOverrides || detail().outputOverrides ? "context tiers configured" : "no tiers"
                   }`
                 )}
                 <text fg={palette().heading} wrapMode="none">
@@ -1106,7 +1167,7 @@ const setup = async (context: TuiV2Context) => {
   // Settings wizard (native select/prompt/confirm dialogs, saves to JSONC)
   // -------------------------------------------------------------------------
 
-  const GLYPH_KEYS = ["active", "new", "up", "down", "changed", "no-limit", "missing"];
+  const GLYPH_KEYS = ["active", "new", "up", "down", "changed", "peak", "no-limit", "missing"];
   const COLOR_ROLE_KEYS = ["heading", "name", "active", "detail", "faint", "good", "warning", "bad"];
 
   const getDialog = () => context.ui.dialog;
@@ -1311,7 +1372,6 @@ const setup = async (context: TuiV2Context) => {
           { title: `Baseline: ${c.baseline}`, value: "baseline", description: "Model shown as 1.0x, or \"min\" for the cheapest paid model" },
           { title: `Refresh interval: ${c.refreshMinutes} min`, value: "refresh", description: "How often the catalog is fetched (1–1440)" },
           { title: `New window: ${c.new.withinDays} days`, value: "new", description: "release_date window for the New list" },
-          { title: `Output weight: ${c.outputWeight}`, value: "weight", description: "blended = input + outputWeight × output" },
           { title: "← Back", value: "__back" },
         ],
       });
@@ -1338,9 +1398,66 @@ const setup = async (context: TuiV2Context) => {
       } else if (choice === "new") {
         const v = await promptNumber({ title: "New models window (days)", current: c.new.withinDays, min: 0, max: 3650, integer: true });
         if (v !== undefined) saveConfigPath(["new", "withinDays"], v, "New window");
-      } else if (choice === "weight") {
-        const v = await promptNumber({ title: "Output weight", description: "blended = input + outputWeight × output (0–100)", current: c.outputWeight, min: 0, max: 100 });
-        if (v !== undefined) saveConfigPath(["outputWeight"], v, "Output weight");
+      }
+    }
+  };
+
+  const menuPricing = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const p = config().pricing;
+      const choice = await d.select({
+        title: "Settings — Pricing",
+        options: [
+          { title: `Input weight: ${p.inputWeight}`, value: "inputWeight", description: "Relative weight of input tokens in the blended price" },
+          { title: `Output weight: ${p.outputWeight}`, value: "outputWeight", description: "Relative weight of output tokens in the blended price" },
+          { title: `Cache read weight: ${p.cacheReadWeight}`, value: "cacheReadWeight", description: "Relative weight of cache-read tokens (0 = ignore cache prices)" },
+          { title: `Cache write weight: ${p.cacheWriteWeight}`, value: "cacheWriteWeight", description: "Relative weight of cache-write tokens (0 = ignore cache prices)" },
+          { title: `Cache write TTL: ${p.cacheWriteTtl}`, value: "cacheWriteTtl", description: '"min" or a TTL key such as 30m / 1h / 12h' },
+          { title: `Peak mode: ${p.peak}`, value: "peak", description: "off (base prices) | current (active peak factor) | average (weekly average factor)" },
+          {
+            title: `Context tokens: ${p.contextTokens === null ? "off" : p.contextTokens}`,
+            value: "contextTokens",
+            description: "Assumed context size used to select context-tier overrides; empty = off",
+          },
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "inputWeight" || choice === "outputWeight" || choice === "cacheReadWeight" || choice === "cacheWriteWeight") {
+        const labels: Record<string, string> = {
+          inputWeight: "Input weight",
+          outputWeight: "Output weight",
+          cacheReadWeight: "Cache read weight",
+          cacheWriteWeight: "Cache write weight",
+        };
+        const v = await promptNumber({ title: labels[choice], description: "0–1000", current: p[choice], min: 0, max: 1000 });
+        if (v !== undefined) saveConfigPath(["pricing", choice], v, labels[choice]);
+      } else if (choice === "cacheWriteTtl") {
+        const v = await promptText({
+          title: "Cache write TTL",
+          description: 'Use "min" for the cheapest TTL price, or a TTL key such as 30m, 1h, 12h',
+          current: p.cacheWriteTtl,
+          validate: (text) => (text === "min" || /^[A-Za-z0-9]+$/.test(text) ? true : "Use min or a TTL key like 30m / 1h / 12h"),
+        });
+        if (v !== undefined) saveConfigPath(["pricing", "cacheWriteTtl"], v, "Cache write TTL");
+      } else if (choice === "peak") {
+        const v = await chooseValue("Peak mode", VALID_PEAK_MODES.map((value) => ({ title: value, value })), p.peak);
+        if (v) saveConfigPath(["pricing", "peak"], v, "Peak mode");
+      } else if (choice === "contextTokens") {
+        const v = await promptNumber({
+          title: "Context tokens",
+          description: "Assumed context size; empty disables context-tier overrides",
+          current: p.contextTokens,
+          min: 1,
+          max: 10000000,
+          integer: true,
+          allowEmpty: true,
+        });
+        if (v === undefined) continue;
+        if (v === null) removeConfigPath(["pricing", "contextTokens"], "Context tokens");
+        else saveConfigPath(["pricing", "contextTokens"], v, "Context tokens");
       }
     }
   };
@@ -1421,6 +1538,7 @@ const setup = async (context: TuiV2Context) => {
         title: "Settings — Icons",
         options: [
           { title: `Mode: ${c.icons.mode}`, value: "mode", description: "single shows one priority icon; multiple shows every applicable icon" },
+          { title: `Active peak: ${c.icons.activePeak}`, value: "activePeak", description: "Highlight the active model while its peak factor is active: replace | extra | off" },
           { title: `Priority: ${c.icons.priority.join(" > ") || "(none)"}`, value: "priority", description: "Comma or space separated icon keys, highest priority first" },
           { title: `Gap: ${JSON.stringify(c.icons.gap)}`, value: "gap", description: "Separator after/between icons (at most 4 characters)" },
           { title: "Edit glyphs…", value: "glyphs", description: `${GLYPH_KEYS.length} icons` },
@@ -1431,6 +1549,14 @@ const setup = async (context: TuiV2Context) => {
       if (choice === "mode") {
         const v = await chooseValue("Icon mode", VALID_ICON_MODES.map((value) => ({ title: value, value })), c.icons.mode);
         if (v) saveConfigPath(["icons", "mode"], v, "Icon mode");
+      } else if (choice === "activePeak") {
+        const options = [
+          { title: "replace", value: "replace", description: "Peak glyph replaces ● on the active row in single mode" },
+          { title: "extra", value: "extra", description: "Show ● and the peak glyph on the active row" },
+          { title: "off", value: "off", description: "No special active-row peak highlight" },
+        ];
+        const v = await chooseValue("Active peak highlight", options, c.icons.activePeak);
+        if (v) saveConfigPath(["icons", "activePeak"], v, "Active peak highlight");
       } else if (choice === "priority") {
         const v = await promptText({
           title: "Icon priority",
@@ -1831,6 +1957,7 @@ const setup = async (context: TuiV2Context) => {
         title: "Go Models — Settings",
         options: [
           { title: "Plan & limits", value: "plan", description: `plan ${c.plan} · baseline ${c.baseline} · refresh ${c.refreshMinutes}m` },
+          { title: "Pricing", value: "pricing", description: `weights in×${c.pricing.inputWeight} out×${c.pricing.outputWeight} · peak ${c.pricing.peak} · context ${c.pricing.contextTokens ?? "off"}` },
           { title: "Display", value: "display", description: `names ≤${c.name.maxChars} · ${c.name.truncate} · active bold ${c.name.activeBold ? "on" : "off"}` },
           { title: "Icons", value: "icons", description: `${c.icons.mode} · priority ${c.icons.priority.join(" > ") || "(none)"}` },
           { title: "Colors & palettes", value: "colors", description: `${c.colors.palette} palette · ${c.colors.paletteScale} scale` },
@@ -1843,6 +1970,7 @@ const setup = async (context: TuiV2Context) => {
       });
       if (!choice || choice === "__close") return;
       if (choice === "plan") await menuPlan();
+      else if (choice === "pricing") await menuPricing();
       else if (choice === "display") await menuDisplay();
       else if (choice === "icons") await menuIcons();
       else if (choice === "colors") await menuColors();

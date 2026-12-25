@@ -91,7 +91,15 @@ comments and trailing commas is fine). Every key is optional; defaults are shown
     "withinDays": 14               // release_date window for the "new" list
   },
   "baseline": "min",               // "min" or a model id, e.g. "deepseek-v4.1-flash"
-  "outputWeight": 0.3,             // blended price = input + outputWeight * output
+  "pricing": {
+    "inputWeight": 1,              // relative token weights
+    "outputWeight": 0.3,           // legacy top-level outputWeight is an alias
+    "cacheReadWeight": 0,          // 0 = ignore cache prices (default)
+    "cacheWriteWeight": 0,
+    "cacheWriteTtl": "min",        // "min" or a TTL key like "30m" / "1h" / "12h"
+    "peak": "off",                 // "off" | "current" | "average"
+    "contextTokens": null          // null = base tier; number = apply context overrides
+  },
   "sections": [
     { "list": "new", "title": "New" },
     { "list": "changed-price", "title": "Price changed" },
@@ -112,7 +120,8 @@ comments and trailing commas is fine). Every key is optional; defaults are shown
   },
   "icons": {
     "mode": "single",              // "single" (one priority icon) | "multiple"
-    "priority": ["missing", "active", "new", "changed", "no-limit"],
+    "activePeak": "replace",       // "replace" | "extra" | "off" (highlight active model in peak)
+    "priority": ["missing", "active", "new", "changed", "peak", "no-limit"],
     "gap": " ",                    // separator after/between icons, max 4 characters
     "glyphs": {
       "active": "●",
@@ -120,6 +129,7 @@ comments and trailing commas is fine). Every key is optional; defaults are shown
       "up": "↑",
       "down": "↓",
       "changed": "~",
+      "peak": "↯",
       "no-limit": "∞",
       "missing": "⚠"
     }
@@ -177,17 +187,21 @@ If the last word itself is too long for `smart`, it falls back to `middle`.
 
 Each row can carry several applicable icons: `missing` (unknown custom-list entry),
 `active` (selected model), `new` (release date inside `new.withinDays`), `changed`
-(price or limit changed inside the window) and `no-limit` (free model / no allowance).
+(price or limit changed inside the window), `peak` (active peak factor > 1) and
+`no-limit` (free model / no allowance).
 
 - `icons.mode: "single"` (default) shows only the first applicable icon according to
   `icons.priority`; `multiple` shows every applicable icon in that order, separated by
   `icons.gap`, and aligns the multiplier column using the widest row in the section.
-- `icons.priority` accepts any subset of `missing`, `active`, `new`, `changed`,
-  `no-limit`. Default order: `missing`, `active`, `new`, `changed`, `no-limit`.
+- `icons.priority` accepts any subset of `missing`, `active`, `new`, `changed`, `peak`,
+  `no-limit`. Default order: `missing`, `active`, `new`, `changed`, `peak`, `no-limit`.
   For example with the default, a new free model shows `✦` (not `∞`), while an active
   new model shows `●` (its name is still accent-colored and bold).
+- `icons.activePeak`: `"replace"` (default) shows the `peak` glyph instead of `●` on
+  the active row while its peak factor is > 1; `"extra"` shows `●` and `peak` together;
+  `"off"` disables the special active highlight (normal priority still applies).
 - `icons.glyphs` overrides any individual glyph (`active`, `new`, `up`, `down`,
-  `changed`, `no-limit`, `missing`); values must be 1–4 characters.
+  `changed`, `peak`, `no-limit`, `missing`); values must be 1–4 characters.
 - `icons.gap` is appended after each icon and joins icons in `multiple` mode
   (default one space, at most 4 characters).
 
@@ -304,7 +318,10 @@ OpenCode Go models share one allowance; each model's monthly limit controls how 
 drains that shared pool. The plugin mirrors that as a relative burn rate:
 
 ```text
-blended = input price + outputWeight * output price   (USD per 1M tokens)
+base prices     = catalog input/output/cache prices
+effective prices = base → context tier override (if contextTokens matches) → peak factor
+blended = inputWeight * input + outputWeight * output
+        + cacheReadWeight * cacheRead + cacheWriteWeight * cacheWrite   (USD per 1M tokens)
 burn    = blended / monthly limit for the selected plan
 mult    = burn / baseline burn
 ```
@@ -315,8 +332,39 @@ mult    = burn / baseline burn
 - A model without a positive monthly limit or with zero price is shown as `0.0x` and
   `free` (no allowance consumed).
 - Missing price or limit data renders as `?` in muted color.
-- Base input/output prices are used. Context-tier overrides and peak-hour multipliers are
-  recorded as price changes, but are not yet folded into the burn multiplier.
+- Defaults (`inputWeight: 1`, `outputWeight: 0.3`, cache weights `0`, `peak: "off"`,
+  `contextTokens: null`) reproduce the original base-price formula exactly. The legacy
+  top-level `outputWeight` key is still accepted as an alias for `pricing.outputWeight`.
+
+#### Pricing v2 options
+
+- **Cache weights:** `cacheReadWeight` / `cacheWriteWeight` are token weights relative
+  to `inputWeight` (like the default `outputWeight: 0.3`). When a model has no cache
+  price and the corresponding weight is positive, the input price is used (no cache
+  discount) and the Details card marks the fallback with `*`. `cacheWriteTtl` selects a
+  TTL key from multi-TTL cache-write prices; `"min"` (default) takes the cheapest.
+- **Context tiers:** `contextTokens` is an assumed request context size. When set,
+  matching `input.overrides` / `output.overrides` rules replace input/output/cache
+  prices (e.g. context above 272K on GPT-6 Luna). `null` keeps base prices.
+- **Peak hours:** `peak` evaluates `cost.multipliers` conditions (`utc_days.in`,
+  `utc_hours.gte/lt`, `any`/`all`):
+  - `off` — ignore multipliers (base prices),
+  - `current` — apply the factor active right now (e.g. DeepSeek V4.1 Flash / V4 Pro are
+    ×2 on Mon–Fri 01:00–04:00 and 06:00–10:00 UTC),
+  - `average` — apply the time-weighted average factor over a UTC week (DeepSeek
+    ≈ ×1.2083).
+  The sidebar refreshes on a 1-minute clock so `current` flips at peak boundaries
+  without waiting for the next catalog fetch.
+
+When `pricing.peak` is active and a model's peak factor is greater than 1, the `peak`
+glyph (`↯` by default) appears. With `icons.activePeak: "replace"` (default) it replaces
+the active `●` on the currently selected model so peak-time testing is obvious; the
+active model stays bold/accent-colored. `"extra"` shows both icons, `"off"` disables
+the special active-row highlight. On other rows `peak` follows normal icon priority.
+Peak changes automatically flip when the hour window opens or closes.
+
+Insights → Details shows the full chain: base prices, context tier, peak factor,
+effective prices, weights, `blended`, `burn`, baseline and multiplier.
 
 ## History and change tracking
 
@@ -389,9 +437,12 @@ are preserved, and the sidebar updates live without a restart.
 Categories:
 
 - **Plan & limits** — plan, baseline (searchable list of catalog models or `min`),
-  refresh interval, new-model window, output weight.
+  refresh interval, new-model window.
+- **Pricing** — input/output/cache-read/cache-write weights, cache-write TTL, peak mode
+  (`off` / `current` / `average`), context token assumption.
 - **Display** — name max chars, truncation mode, active bold, columns.
-- **Icons** — single/multiple mode, priority order, gap, individual glyphs.
+- **Icons** — single/multiple mode, active-peak highlight (`replace` / `extra` / `off`),
+  priority order, gap, individual glyphs.
 - **Colors & palettes** — palette preset, scale, range, custom stops, traffic
   thresholds, role colors.
 - **History & alerts** — changed window, retention, max entries, toast toggles.
@@ -426,8 +477,6 @@ use empty input to clear the override.
 
 ## Roadmap
 
-- Pricing v2: optional peak-hour (current/average) and cache/context-tier aware
-  formulas (`pricing.peak`, cache weights), defaulting to the current blended formula.
 - Later: publishing to GitHub/npm, export, more Insights polish.
 
 ## Development

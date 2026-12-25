@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyEdits, modify } from "jsonc-parser";
 
-export const PLUGIN_VERSION = "0.2.0";
+export const PLUGIN_VERSION = "0.3.0";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -19,6 +19,8 @@ export const VALID_NAME_TRUNCATE = ["smart", "middle", "end"];
 export const VALID_ICON_MODES = ["single", "multiple"];
 export const VALID_PALETTES = ["traffic", "ocean", "rainbow", "grayscale", "pastel", "muted", "opencode", "custom"];
 export const VALID_PALETTE_SCALES = ["log", "linear"];
+export const VALID_PEAK_MODES = ["off", "current", "average"];
+export const VALID_ACTIVE_PEAK_MODES = ["replace", "extra", "off"];
 export const PALETTE_PRESETS = {
   ocean: ["#38bdf8", "#22d3ee", "#34d399", "#facc15", "#fb923c"],
   rainbow: ["#6366f1", "#3b82f6", "#22d3ee", "#22c55e", "#eab308", "#f97316", "#ef4444", "#d946ef"],
@@ -30,14 +32,15 @@ export const PALETTE_PRESETS = {
   // Blues for cheap models warming into oranges for expensive ones.
   opencode: ["#5b9cf6", "#7dd3fc", "#fde2b8", "#fb923c", "#e8663d"],
 };
-export const ICON_KEYS = ["missing", "active", "new", "changed", "no-limit"];
-export const DEFAULT_ICON_PRIORITY = ["missing", "active", "new", "changed", "no-limit"];
+export const ICON_KEYS = ["missing", "active", "new", "changed", "peak", "no-limit"];
+export const DEFAULT_ICON_PRIORITY = ["missing", "active", "new", "changed", "peak", "no-limit"];
 export const DEFAULT_ICON_GLYPHS = {
   active: "●",
   new: "✦",
   up: "↑",
   down: "↓",
   changed: "~",
+  peak: "↯",
   "no-limit": "∞",
   missing: "⚠",
 };
@@ -75,7 +78,15 @@ export const DEFAULT_CONFIG = {
   showTypes: ["chat"],
   new: { withinDays: 14 },
   baseline: "min",
-  outputWeight: 0.3,
+  pricing: {
+    inputWeight: 1,
+    outputWeight: 0.3,
+    cacheReadWeight: 0,
+    cacheWriteWeight: 0,
+    cacheWriteTtl: "min",
+    peak: "off",
+    contextTokens: null,
+  },
   sections: DEFAULT_SECTIONS,
   lists: {},
   favoritesList: "favorites",
@@ -89,6 +100,7 @@ export const DEFAULT_CONFIG = {
     mode: "single",
     priority: [...DEFAULT_ICON_PRIORITY],
     gap: " ",
+    activePeak: "replace",
     glyphs: { ...DEFAULT_ICON_GLYPHS },
   },
   colors: {
@@ -275,10 +287,48 @@ export function normalizeConfig(raw) {
     }
   }
 
+  let legacyOutputWeight = null;
   if (source.outputWeight !== undefined) {
     const n = finiteNumber(source.outputWeight);
-    if (n !== null && n >= 0 && n <= 100) config.outputWeight = n;
+    if (n !== null && n >= 0 && n <= 100) legacyOutputWeight = n;
     else warnings.push("outputWeight must be a number between 0 and 100, using default");
+  }
+
+  if (source.pricing !== undefined) {
+    if (!isObject(source.pricing)) {
+      warnings.push("pricing must be an object, using default");
+    } else {
+      const pricing = source.pricing;
+      for (const key of ["inputWeight", "outputWeight", "cacheReadWeight", "cacheWriteWeight"]) {
+        if (pricing[key] !== undefined) {
+          const n = finiteNumber(pricing[key]);
+          if (n !== null && n >= 0 && n <= 1000) config.pricing[key] = n;
+          else warnings.push(`pricing.${key} must be a number between 0 and 1000, using default`);
+        }
+      }
+      if (pricing.cacheWriteTtl !== undefined) {
+        if (typeof pricing.cacheWriteTtl === "string" && pricing.cacheWriteTtl.trim()) {
+          config.pricing.cacheWriteTtl = pricing.cacheWriteTtl.trim();
+        } else {
+          warnings.push('pricing.cacheWriteTtl must be "min" or a TTL key string, using default');
+        }
+      }
+      if (pricing.peak !== undefined) {
+        if (VALID_PEAK_MODES.includes(pricing.peak)) config.pricing.peak = pricing.peak;
+        else warnings.push(`pricing.peak must be one of ${VALID_PEAK_MODES.join(", ")}`);
+      }
+      if (pricing.contextTokens !== undefined) {
+        if (pricing.contextTokens === null) config.pricing.contextTokens = null;
+        else {
+          const n = finiteNumber(pricing.contextTokens);
+          if (n !== null && n >= 1 && n <= 10000000) config.pricing.contextTokens = n;
+          else warnings.push("pricing.contextTokens must be null or a number between 1 and 10000000, using default");
+        }
+      }
+    }
+  }
+  if (legacyOutputWeight !== null && !(isObject(source.pricing) && source.pricing.outputWeight !== undefined)) {
+    config.pricing.outputWeight = legacyOutputWeight;
   }
 
   if (source.columns !== undefined) {
@@ -348,6 +398,10 @@ export function normalizeConfig(raw) {
       if (icons.gap !== undefined) {
         if (typeof icons.gap === "string" && icons.gap.length <= 4) config.icons.gap = icons.gap;
         else warnings.push("icons.gap must be a string of at most 4 characters, using default");
+      }
+      if (icons.activePeak !== undefined) {
+        if (VALID_ACTIVE_PEAK_MODES.includes(icons.activePeak)) config.icons.activePeak = icons.activePeak;
+        else warnings.push(`icons.activePeak must be one of ${VALID_ACTIVE_PEAK_MODES.join(", ")}`);
       }
       if (icons.glyphs !== undefined) {
         if (!isObject(icons.glyphs)) {
@@ -1060,19 +1114,200 @@ export function isActiveModel(modelId, activeModel) {
   return shortActive === modelId;
 }
 
-export function computeMetrics(models, config) {
+const PEAK_AVERAGE_CACHE = new Map();
+
+function parseJsonField(value) {
+  if (typeof value !== "string") return value ?? null;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
+}
+
+function parseUtcMinutes(value) {
+  if (typeof value !== "string") return null;
+  const match = value.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return hours * 60 + minutes;
+}
+
+function matchCondition(condition, context) {
+  if (!isObject(condition)) return false;
+  for (const [key, value] of Object.entries(condition)) {
+    if (key === "all") {
+      if (!Array.isArray(value) || !value.every((item) => matchCondition(item, context))) return false;
+    } else if (key === "any") {
+      if (!Array.isArray(value) || !value.some((item) => matchCondition(item, context))) return false;
+    } else if (key === "utc_days") {
+      if (!(context.date instanceof Date) || !isObject(value) || !Array.isArray(value.in)) return false;
+      const day = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][context.date.getUTCDay()];
+      const allowed = value.in.map((item) => String(item).toLowerCase());
+      if (!allowed.includes(day)) return false;
+    } else if (key === "utc_hours") {
+      if (!(context.date instanceof Date) || !isObject(value)) return false;
+      const current = context.date.getUTCHours() * 60 + context.date.getUTCMinutes();
+      for (const [op, rawTarget] of Object.entries(value)) {
+        const target = parseUtcMinutes(rawTarget);
+        if (target === null) return false;
+        if (op === "gte" && !(current >= target)) return false;
+        else if (op === "gt" && !(current > target)) return false;
+        else if (op === "lt" && !(current < target)) return false;
+        else if (op === "lte" && !(current <= target)) return false;
+        else if (!["gte", "gt", "lt", "lte"].includes(op)) return false;
+      }
+    } else if (key === "context") {
+      if (typeof context.contextTokens !== "number" || !isObject(value)) return false;
+      for (const [op, rawTarget] of Object.entries(value)) {
+        const target = finiteNumber(rawTarget);
+        if (target === null) return false;
+        if (op === "gt" && !(context.contextTokens > target)) return false;
+        else if (op === "gte" && !(context.contextTokens >= target)) return false;
+        else if (op === "lt" && !(context.contextTokens < target)) return false;
+        else if (op === "lte" && !(context.contextTokens <= target)) return false;
+        else if (!["gt", "gte", "lt", "lte"].includes(op)) return false;
+      }
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function peakFactorAt(rules, date) {
+  let factor = 1;
+  for (const rule of rules) {
+    if (!isObject(rule) || !matchCondition(rule.when, { date })) continue;
+    const value = finiteNumber(rule.factor);
+    if (value !== null) factor *= value;
+  }
+  return factor;
+}
+
+function averagePeakFactor(rules) {
+  const key = JSON.stringify(rules);
+  if (PEAK_AVERAGE_CACHE.has(key)) return PEAK_AVERAGE_CACHE.get(key);
+  const start = Date.UTC(2024, 0, 1, 0, 0, 0); // Monday
+  const samples = 7 * 24 * 60;
+  let total = 0;
+  for (let i = 0; i < samples; i += 1) {
+    total += peakFactorAt(rules, new Date(start + i * 60000));
+  }
+  const average = total / samples;
+  PEAK_AVERAGE_CACHE.set(key, average);
+  return average;
+}
+
+function resolveCacheWritePrice(raw, ttl) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (isObject(raw)) {
+    const entries = Object.entries(raw)
+      .map(([key, value]) => [key, finiteNumber(value)])
+      .filter(([, value]) => value !== null);
+    if (entries.length === 0) return null;
+    if (typeof ttl === "string" && ttl !== "min") {
+      const exact = entries.find(([key]) => key === ttl);
+      if (exact) return exact[1];
+    }
+    return Math.min(...entries.map(([, value]) => value));
+  }
+  return null;
+}
+
+function computeEffectivePricing(model, pricing, nowMs) {
+  const base = {
+    input: finiteNumber(model.price?.input),
+    output: finiteNumber(model.price?.output),
+    cacheRead: finiteNumber(model.price?.cacheRead),
+    cacheWrite: resolveCacheWritePrice(parseJsonField(model.price?.cacheWrite), pricing.cacheWriteTtl),
+  };
+  const tier = { ...base };
+  let contextTier = null;
+
+  if (typeof pricing.contextTokens === "number" && pricing.contextTokens > 0) {
+    const context = { contextTokens: pricing.contextTokens };
+    const inputRules = parseJsonField(model.price?.inputOverrides);
+    if (Array.isArray(inputRules)) {
+      const rule = inputRules.find((entry) => isObject(entry) && matchCondition(entry.when, context));
+      if (rule) {
+        if (finiteNumber(rule.price) !== null) {
+          tier.input = finiteNumber(rule.price);
+          contextTier = "input";
+        }
+        if (isObject(rule.cache)) {
+          if (finiteNumber(rule.cache.read) !== null) tier.cacheRead = finiteNumber(rule.cache.read);
+          if (rule.cache.write !== undefined) {
+            tier.cacheWrite = resolveCacheWritePrice(parseJsonField(rule.cache.write), pricing.cacheWriteTtl);
+          }
+        }
+        if (contextTier === null) contextTier = "input";
+      }
+    }
+    const outputRules = parseJsonField(model.price?.outputOverrides);
+    if (Array.isArray(outputRules)) {
+      const rule = outputRules.find((entry) => isObject(entry) && matchCondition(entry.when, context));
+      if (rule && finiteNumber(rule.price) !== null) {
+        tier.output = finiteNumber(rule.price);
+        contextTier = contextTier ? "input+output" : "output";
+      }
+    }
+  }
+
+  const rules = parseJsonField(model.price?.multipliers);
+  const peakMode = pricing.peak ?? "off";
+  let peakFactor = 1;
+  if (Array.isArray(rules) && rules.length > 0 && peakMode !== "off") {
+    peakFactor = peakMode === "average" ? averagePeakFactor(rules) : peakFactorAt(rules, new Date(nowMs));
+  }
+  const scaled = (value) => (value === null ? null : value * peakFactor);
+  const effective = {
+    input: scaled(tier.input),
+    output: scaled(tier.output),
+    cacheRead: scaled(tier.cacheRead),
+    cacheWrite: scaled(tier.cacheWrite),
+  };
+
+  return {
+    base,
+    tier,
+    effective,
+    contextTier,
+    peakFactor,
+    peakMode,
+    peakActive: peakMode !== "off" && Number.isFinite(peakFactor) && peakFactor > 1,
+    hasPeakRules: Array.isArray(rules) && rules.length > 0,
+  };
+}
+
+export function computeMetrics(models, config, now = Date.now()) {
   const baseById = new Map();
   const rawBurn = new Map();
   const showTypes = new Set(config.showTypes ?? SHOW_TYPES_DEFAULT);
+  const pricing = { ...DEFAULT_CONFIG.pricing, ...(isObject(config.pricing) ? config.pricing : {}) };
+  const nowMs = toMs(now);
+  const inputWeight = finiteNumber(pricing.inputWeight) ?? 1;
+  const outputWeight = finiteNumber(pricing.outputWeight) ?? 0.3;
+  const cacheReadWeight = finiteNumber(pricing.cacheReadWeight) ?? 0;
+  const cacheWriteWeight = finiteNumber(pricing.cacheWriteWeight) ?? 0;
 
   for (const model of models) {
-    const input = finiteNumber(model.price?.input);
-    const output = finiteNumber(model.price?.output);
-    const blurred = input !== null ? input + config.outputWeight * (output ?? 0) : null;
+    const info = computeEffectivePricing(model, pricing, nowMs);
+    const input = info.effective.input;
+    const blended =
+      input === null
+        ? null
+        : inputWeight * input +
+          outputWeight * (info.effective.output ?? 0) +
+          cacheReadWeight * (info.effective.cacheRead ?? input) +
+          cacheWriteWeight * (info.effective.cacheWrite ?? input);
     const limit = finiteNumber(model.monthlyUsage?.[config.plan]);
     const hasPositiveLimit = limit !== null && limit > 0;
-    const noLimit = !hasPositiveLimit || (blurred !== null && blurred <= 0);
-    const burn = noLimit ? 0 : blurred !== null ? blurred / limit : null;
+    const noLimit = !hasPositiveLimit || (blended !== null && blended <= 0);
+    const burn = noLimit ? 0 : blended !== null ? blended / limit : null;
     const view = {
       model,
       id: model.id,
@@ -1081,13 +1316,34 @@ export function computeMetrics(models, config) {
       featured: model.featured === true,
       releaseDate: model.releaseDate,
       limit: hasPositiveLimit ? limit : null,
-      blended: blurred,
+      blended,
       noLimit,
       burn,
       context: model.context,
-      priceText: formatPrice(model),
+      priceText: `${formatPriceValue(info.effective.input)}/${formatPriceValue(info.effective.output)}`,
       contextText: formatContext(model.context),
       limitText: noLimit ? "free" : formatLimit(hasPositiveLimit ? limit : null),
+      peakActive: info.peakActive,
+      pricingInfo: {
+        weights: {
+          input: inputWeight,
+          output: outputWeight,
+          cacheRead: cacheReadWeight,
+          cacheWrite: cacheWriteWeight,
+        },
+        cacheWriteTtl: pricing.cacheWriteTtl,
+        contextTokens: pricing.contextTokens,
+        peakMode: info.peakMode,
+        peakFactor: info.peakFactor,
+        peakActive: info.peakActive,
+        hasPeakRules: info.hasPeakRules,
+        contextTier: info.contextTier,
+        base: info.base,
+        tier: info.tier,
+        effective: info.effective,
+        cacheReadFallback: cacheReadWeight > 0 && info.effective.cacheRead === null,
+        cacheWriteFallback: cacheWriteWeight > 0 && info.effective.cacheWrite === null,
+      },
     };
     baseById.set(model.id, view);
     if (typeof burn === "number" && Number.isFinite(burn) && burn > 0) {
@@ -1276,6 +1532,7 @@ function buildRowIcons(flags, config) {
   const glyphs = { ...DEFAULT_ICON_GLYPHS, ...(iconsConfig.glyphs ?? {}) };
   const priority = Array.isArray(iconsConfig.priority) ? iconsConfig.priority : DEFAULT_ICON_PRIORITY;
   const mode = iconsConfig.mode === "multiple" ? "multiple" : "single";
+  const activePeakMode = iconsConfig.activePeak ?? "replace";
 
   const applicable = new Map();
   if (flags.missing) {
@@ -1296,13 +1553,34 @@ function buildRowIcons(flags, config) {
         colorKey: flags.change.tone ?? "warn",
       });
     }
+    if (flags.peakActive) {
+      applicable.set("peak", { key: "peak", glyph: glyphs.peak, colorKey: "warn" });
+    }
     if (flags.noLimit) {
       applicable.set("no-limit", { key: "no-limit", glyph: glyphs["no-limit"], colorKey: "faint" });
     }
   }
 
   const ordered = priority.filter((key) => applicable.has(key)).map((key) => applicable.get(key));
-  return mode === "multiple" ? ordered : ordered.slice(0, 1);
+
+  if (mode === "multiple") {
+    let result = [...ordered];
+    if (flags.active && flags.peakActive && activePeakMode !== "off" && applicable.has("peak") && !result.some((icon) => icon.key === "peak")) {
+      const peakIcon = applicable.get("peak");
+      const activeIndex = result.findIndex((icon) => icon.key === "active");
+      if (activeIndex >= 0) result.splice(activeIndex + 1, 0, peakIcon);
+      else result.unshift(peakIcon);
+    }
+    return result;
+  }
+
+  if (flags.active && flags.peakActive && activePeakMode === "replace") {
+    return [applicable.get("peak")];
+  }
+  if (flags.active && flags.peakActive && activePeakMode === "extra") {
+    return [applicable.get("active"), applicable.get("peak")];
+  }
+  return ordered.slice(0, 1);
 }
 
 function rowFromView(view, { config, now, withinDays, history, list }) {
@@ -1337,12 +1615,14 @@ function rowFromView(view, { config, now, withinDays, history, list }) {
     active: view.isActive,
     isNew: view.isNew,
     noLimit: view.noLimit,
+    peakActive: view.peakActive === true,
     icons: buildRowIcons(
       {
         missing: false,
         active: view.isActive,
         isNew: view.isNew,
         noLimit: view.noLimit,
+        peakActive: view.peakActive === true,
         change: changeInfo,
       },
       config
@@ -1389,7 +1669,7 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
   const nowMs = toMs(now);
   const models = Object.values(isObject(state?.models) ? state.models : {});
   const showTypes = config.showTypes ?? SHOW_TYPES_DEFAULT;
-  const metrics = computeMetrics(models, config);
+  const metrics = computeMetrics(models, config, nowMs);
   const views = finalizeViews(metrics, config, { activeModel, now: nowMs });
   const viewsById = new Map(views.map((v) => [v.id, v]));
   const history = Array.isArray(state?.history) ? state.history : [];
@@ -1604,7 +1884,7 @@ export function buildInsights({ state, config, activeModel = null, now = Date.no
   const nowMs = toMs(now);
   const models = Object.values(isObject(state?.models) ? state.models : {});
   const showTypes = config.showTypes ?? SHOW_TYPES_DEFAULT;
-  const metrics = computeMetrics(models, config);
+  const metrics = computeMetrics(models, config, nowMs);
   const views = finalizeViews(metrics, config, { activeModel, now: nowMs });
   const visible = views.filter((v) => showTypes.includes(v.type));
   const modelById = new Map(views.map((v) => [v.id, v]));
@@ -1694,6 +1974,8 @@ export function buildInsights({ state, config, activeModel = null, now = Date.no
       inputOverrides: price.inputOverrides ?? null,
       outputOverrides: price.outputOverrides ?? null,
       multipliers: price.multipliers ?? null,
+      peakActive: v.peakActive === true,
+      pricing: v.pricingInfo,
       context: v.context,
       blended: v.blended,
       limit: v.limit,
@@ -1723,7 +2005,8 @@ export function buildInsights({ state, config, activeModel = null, now = Date.no
       baseline: config.baseline,
       baselineId: metrics.baselineId,
       baselineBurn: metrics.baselineBurn,
-      outputWeight: config.outputWeight,
+      outputWeight: config.pricing?.outputWeight ?? 0.3,
+      pricing: { ...(config.pricing ?? DEFAULT_CONFIG.pricing) },
       showTypes: [...showTypes],
       visibleCount: visible.length,
       paidCount: paid.length,

@@ -174,10 +174,20 @@ test("normalizeConfig validates values and reports warnings", () => {
     showTypes: [],
     new: { withinDays: -1 },
     outputWeight: "x",
+    pricing: {
+      inputWeight: -1,
+      outputWeight: 2000,
+      cacheReadWeight: "x",
+      cacheWriteWeight: 5,
+      cacheWriteTtl: "",
+      peak: "bogus",
+      contextTokens: -5,
+    },
     columns: ["limit", "name", "limit", "bogus"],
     name: { maxChars: 99, truncate: "weird", activeBold: "yes" },
     icons: {
       mode: "weird",
+      activePeak: "bogus",
       priority: ["bogus", "new", "new"],
       gap: "toolong",
       glyphs: { active: "", new: 123, up: "▲", bogus: "x" },
@@ -192,12 +202,19 @@ test("normalizeConfig validates values and reports warnings", () => {
   assert.equal(config.refreshMinutes, 30);
   assert.deepEqual(config.showTypes, ["chat"]);
   assert.equal(config.new.withinDays, 14);
-  assert.equal(config.outputWeight, 0.3);
+  assert.equal(config.pricing.inputWeight, 1);
+  assert.equal(config.pricing.outputWeight, 0.3);
+  assert.equal(config.pricing.cacheReadWeight, 0);
+  assert.equal(config.pricing.cacheWriteWeight, 5);
+  assert.equal(config.pricing.cacheWriteTtl, "min");
+  assert.equal(config.pricing.peak, "off");
+  assert.equal(config.pricing.contextTokens, null);
   assert.deepEqual(config.columns, ["limit", "name"]);
   assert.equal(config.name.maxChars, 24);
   assert.equal(config.name.truncate, "smart");
   assert.equal(config.name.activeBold, true);
   assert.equal(config.icons.mode, "single");
+  assert.equal(config.icons.activePeak, "replace");
   assert.deepEqual(config.icons.priority, ["new"]);
   assert.equal(config.icons.gap, " ");
   assert.equal(config.icons.glyphs.active, "●");
@@ -218,9 +235,12 @@ test("normalizeConfig validates values and reports warnings", () => {
   assert.ok(warnings.some((w) => w.includes("conflicts with a built-in list")));
   assert.ok(warnings.some((w) => w.includes("unknown list")));
   assert.ok(warnings.some((w) => w.includes("icons.mode")));
+  assert.ok(warnings.some((w) => w.includes("icons.activePeak")));
   assert.ok(warnings.some((w) => w.includes("Unknown icon key")));
   assert.ok(warnings.some((w) => w.includes("icons.glyphs.active")));
   assert.ok(warnings.some((w) => w.includes("expandable must be a boolean")));
+  assert.ok(warnings.some((w) => w.includes("pricing.peak")));
+  assert.ok(warnings.some((w) => w.includes("pricing.inputWeight")));
 });
 
 test("name config supports v0.1.0 nameMaxChars alias and full options", () => {
@@ -866,6 +886,203 @@ test("buildInsights formats changes, new models, summary and details", () => {
   assert.equal(allRange.changes.length, second.entries.length);
 });
 
+test("pricing config supports legacy outputWeight and validates pricing fields", () => {
+  const legacy = normalizeConfig({ outputWeight: 0.5 });
+  assert.deepEqual(legacy.warnings, []);
+  assert.equal(legacy.config.outputWeight, undefined);
+  assert.equal(legacy.config.pricing.outputWeight, 0.5);
+
+  const both = normalizeConfig({ outputWeight: 0.5, pricing: { outputWeight: 0.7 } });
+  assert.equal(both.config.pricing.outputWeight, 0.7);
+
+  const priced = normalizeConfig({
+    pricing: {
+      inputWeight: 2,
+      outputWeight: 0.6,
+      cacheReadWeight: 5,
+      cacheWriteWeight: 1,
+      cacheWriteTtl: "30m",
+      peak: "average",
+      contextTokens: 300000,
+    },
+  });
+  assert.deepEqual(priced.warnings, []);
+  assert.deepEqual(priced.config.pricing, {
+    inputWeight: 2,
+    outputWeight: 0.6,
+    cacheReadWeight: 5,
+    cacheWriteWeight: 1,
+    cacheWriteTtl: "30m",
+    peak: "average",
+    contextTokens: 300000,
+  });
+});
+
+test("peak multipliers support current and weekly average modes", () => {
+  const peakRule = {
+    when: {
+      utc_days: { in: ["mon", "tue", "wed", "thu", "fri"] },
+      any: [
+        { all: [{ utc_hours: { gte: "01:00" } }, { utc_hours: { lt: "04:00" } }] },
+        { all: [{ utc_hours: { gte: "06:00" } }, { utc_hours: { lt: "10:00" } }] },
+      ],
+    },
+    factor: 2,
+  };
+  const peakRaw = rawModel({ id: "peak-model", input: 0.15, output: 0.6, limit: 100 });
+  peakRaw.cost.multipliers = [peakRule];
+  const flatRaw = rawModel({ id: "flat-model", input: 0.15, output: 0.6, limit: 100 });
+  const list = normalizeApiModels({ data: [peakRaw, flatRaw] });
+
+  const mondayPeak = Date.parse("2026-12-28T02:00:00Z");
+  const mondayOff = Date.parse("2026-12-28T05:00:00Z");
+  const mondaySecondPeak = Date.parse("2026-12-28T07:00:00Z");
+  const sunday = Date.parse("2026-12-27T02:00:00Z");
+
+  const currentCfg = baseConfig({ baseline: "peak-model", pricing: { peak: "current" } });
+  const atPeak = Object.fromEntries(
+    finalizeViews(computeMetrics(list, currentCfg, mondayPeak), currentCfg, { now: mondayPeak }).map((v) => [v.id, v])
+  );
+  assert.equal(atPeak["peak-model"].pricingInfo.peakFactor, 2);
+  assert.equal(atPeak["peak-model"].peakActive, true);
+  assert.equal(atPeak["peak-model"].multText, "1.0x");
+  assert.equal(atPeak["flat-model"].multText, "0.5x");
+  assert.ok(Math.abs(atPeak["peak-model"].blended - 0.66) < 1e-9);
+
+  const atOffPeak = Object.fromEntries(
+    finalizeViews(computeMetrics(list, currentCfg, mondayOff), currentCfg, { now: mondayOff }).map((v) => [v.id, v])
+  );
+  assert.equal(atOffPeak["peak-model"].pricingInfo.peakFactor, 1);
+  assert.equal(atOffPeak["peak-model"].peakActive, false);
+  assert.equal(atOffPeak["flat-model"].multText, "1.0x");
+
+  const secondPeak = computeMetrics(list, currentCfg, mondaySecondPeak).views[0];
+  assert.equal(secondPeak.pricingInfo.peakFactor, 2);
+  const notPeakAtTen = computeMetrics(list, currentCfg, Date.parse("2026-12-28T10:00:00Z")).views[0];
+  assert.equal(notPeakAtTen.pricingInfo.peakFactor, 1);
+  assert.equal(computeMetrics(list, currentCfg, sunday).views[0].pricingInfo.peakFactor, 1);
+
+  const averageCfg = baseConfig({ baseline: "peak-model", pricing: { peak: "average" } });
+  const avgView = finalizeViews(computeMetrics(list, averageCfg, mondayPeak), averageCfg, { now: mondayPeak })[0];
+  assert.ok(Math.abs(avgView.pricingInfo.peakFactor - (1 + 35 / 168)) < 1e-6);
+  assert.equal(avgView.peakActive, true);
+
+  const offCfg = baseConfig({ baseline: "peak-model", pricing: { peak: "off" } });
+  const offView = computeMetrics(list, offCfg, mondayPeak).views[0];
+  assert.equal(offView.pricingInfo.peakFactor, 1);
+  assert.equal(offView.peakActive, false);
+});
+
+test("cache weights, TTL and context tier overrides", () => {
+  const raw = rawModel({ id: "tiered", input: 0.1, output: 0.5, limit: 10 });
+  raw.cost.text.input.cache = { read: 0.02, write: { "30m": 0.15, "12h": 0.3 } };
+  raw.cost.text.input.overrides = [
+    { when: { context: { gt: 100000 } }, price: 0.2, cache: { read: 0.04, write: { "30m": 0.25, "12h": 0.4 } } },
+  ];
+  raw.cost.text.output.overrides = [{ when: { context: { gt: 100000 } }, price: 0.8 }];
+  const list = normalizeApiModels({ data: [raw] });
+
+  const base = baseConfig();
+  const baseView = computeMetrics(list, base).views[0];
+  assert.equal(baseView.blended, 0.1 + 0.3 * 0.5);
+  assert.equal(baseView.pricingInfo.contextTier, null);
+  assert.equal(baseView.pricingInfo.effective.cacheWrite, 0.15);
+
+  const cacheCfg = baseConfig({
+    pricing: { cacheReadWeight: 2, cacheWriteWeight: 1, cacheWriteTtl: "min" },
+  });
+  const cacheView = computeMetrics(list, cacheCfg).views[0];
+  assert.equal(cacheView.blended, 0.1 + 0.15 + 2 * 0.02 + 0.15);
+  assert.equal(cacheView.pricingInfo.effective.cacheWrite, 0.15);
+
+  const ttlCfg = baseConfig({ pricing: { cacheReadWeight: 2, cacheWriteWeight: 1, cacheWriteTtl: "12h" } });
+  assert.equal(computeMetrics(list, ttlCfg).views[0].blended, 0.1 + 0.15 + 2 * 0.02 + 0.3);
+
+  const tierCfg = baseConfig({
+    pricing: { cacheReadWeight: 2, cacheWriteWeight: 1, cacheWriteTtl: "min", contextTokens: 200000 },
+  });
+  const tierView = computeMetrics(list, tierCfg).views[0];
+  assert.equal(tierView.pricingInfo.contextTier, "input+output");
+  assert.equal(tierView.pricingInfo.effective.input, 0.2);
+  assert.equal(tierView.pricingInfo.effective.output, 0.8);
+  assert.equal(tierView.pricingInfo.effective.cacheRead, 0.04);
+  assert.equal(tierView.pricingInfo.effective.cacheWrite, 0.25);
+  assert.equal(tierView.blended, 0.2 + 0.3 * 0.8 + 2 * 0.04 + 1 * 0.25);
+
+  const belowTier = baseConfig({ pricing: { contextTokens: 50000 } });
+  const belowView = computeMetrics(list, belowTier).views[0];
+  assert.equal(belowView.pricingInfo.contextTier, null);
+  assert.equal(belowView.blended, 0.1 + 0.3 * 0.5);
+
+  const missingCacheRaw = rawModel({ id: "no-cache", input: 0.1, output: 0.5, limit: 10 });
+  delete missingCacheRaw.cost.text.input.cache;
+  const missingList = normalizeApiModels({ data: [missingCacheRaw] });
+  const fallbackCfg = baseConfig({ pricing: { cacheReadWeight: 2, cacheWriteWeight: 1 } });
+  const fallbackView = computeMetrics(missingList, fallbackCfg).views[0];
+  assert.equal(fallbackView.pricingInfo.cacheReadFallback, true);
+  assert.equal(fallbackView.pricingInfo.cacheWriteFallback, true);
+  assert.equal(fallbackView.blended, 0.1 + 0.15 + 2 * 0.1 + 1 * 0.1);
+});
+
+test("peak icon replaces active marker at peak and respects activePeak modes", () => {
+  const peakRaw = rawModel({ id: "peak-model", input: 0.15, output: 0.6, limit: 100 });
+  peakRaw.cost.multipliers = [
+    {
+      when: { utc_days: { in: ["mon"] }, utc_hours: { gte: "01:00", lt: "04:00" } },
+      factor: 2,
+    },
+  ];
+  const flatRaw = rawModel({ id: "flat-model", input: 0.15, output: 0.6, limit: 100 });
+  const modelsList = normalizeApiModels({ data: [peakRaw, flatRaw] });
+  const state = applyFetch({ state: initialState(), models: modelsList, config: baseConfig(), now: NOW }).state;
+  const peakTime = Date.parse("2026-12-28T02:00:00Z");
+  const offPeak = Date.parse("2026-12-28T05:00:00Z");
+
+  const makeCfg = (icons = {}, pricing = {}) =>
+    baseConfig({
+      showTypes: ["chat"],
+      new: { withinDays: 0 },
+      baseline: "peak-model",
+      sections: [{ list: "all", title: "All" }],
+      pricing: { peak: "current", ...pricing },
+      icons,
+    });
+
+  const replaceCfg = makeCfg();
+  let built = buildSections({ state, config: replaceCfg, activeModel: { providerID: "opencode-go", modelID: "peak-model" }, now: peakTime });
+  let peakRow = built.sections[0].rows.find((r) => r.id === "peak-model");
+  let flatRow = built.sections[0].rows.find((r) => r.id === "flat-model");
+  assert.deepEqual(peakRow.icons.map((i) => [i.key, i.glyph]), [["peak", "↯"]]);
+  assert.equal(peakRow.icons[0].colorKey, "warn");
+  assert.deepEqual(flatRow.icons, []);
+  assert.equal(peakRow.peakActive, true);
+
+  built = buildSections({ state, config: replaceCfg, activeModel: { providerID: "opencode-go", modelID: "peak-model" }, now: offPeak });
+  peakRow = built.sections[0].rows.find((r) => r.id === "peak-model");
+  assert.deepEqual(peakRow.icons.map((i) => [i.key, i.glyph]), [["active", "●"]]);
+  assert.equal(peakRow.peakActive, false);
+
+  // Non-active peak model gets the peak glyph through normal priority.
+  built = buildSections({ state, config: replaceCfg, activeModel: { providerID: "opencode-go", modelID: "flat-model" }, now: peakTime });
+  peakRow = built.sections[0].rows.find((r) => r.id === "peak-model");
+  assert.deepEqual(peakRow.icons.map((i) => [i.key, i.glyph]), [["peak", "↯"]]);
+
+  const extraCfg = makeCfg({ activePeak: "extra", glyphs: { peak: "⚡" } });
+  built = buildSections({ state, config: extraCfg, activeModel: { providerID: "opencode-go", modelID: "peak-model" }, now: peakTime });
+  peakRow = built.sections[0].rows.find((r) => r.id === "peak-model");
+  assert.deepEqual(peakRow.icons.map((i) => [i.key, i.glyph]), [
+    ["active", "●"],
+    ["peak", "⚡"],
+  ]);
+  assert.equal(built.sections[0].iconSlots, 2);
+
+  const offCfg = makeCfg({ activePeak: "off" });
+  built = buildSections({ state, config: offCfg, activeModel: { providerID: "opencode-go", modelID: "peak-model" }, now: peakTime });
+  peakRow = built.sections[0].rows.find((r) => r.id === "peak-model");
+  // With activePeak off, normal priority still has peak after active: active wins in single mode.
+  assert.deepEqual(peakRow.icons.map((i) => [i.key, i.glyph]), [["active", "●"]]);
+});
+
 test("DEFAULT_CONFIG is stable for fresh installs", () => {
   assert.equal(DEFAULT_CONFIG.baseline, "min");
   assert.equal(DEFAULT_CONFIG.plan, "go");
@@ -873,8 +1090,19 @@ test("DEFAULT_CONFIG is stable for fresh installs", () => {
   assert.deepEqual(DEFAULT_CONFIG.columns, ["mult", "name", "limit"]);
   assert.deepEqual(DEFAULT_CONFIG.name, { maxChars: 24, truncate: "smart", activeBold: true });
   assert.equal(DEFAULT_CONFIG.icons.mode, "single");
-  assert.deepEqual(DEFAULT_CONFIG.icons.priority, ["missing", "active", "new", "changed", "no-limit"]);
+  assert.equal(DEFAULT_CONFIG.icons.activePeak, "replace");
+  assert.deepEqual(DEFAULT_CONFIG.icons.priority, ["missing", "active", "new", "changed", "peak", "no-limit"]);
   assert.equal(DEFAULT_CONFIG.icons.glyphs.active, "●");
+  assert.equal(DEFAULT_CONFIG.icons.glyphs.peak, "↯");
+  assert.deepEqual(DEFAULT_CONFIG.pricing, {
+    inputWeight: 1,
+    outputWeight: 0.3,
+    cacheReadWeight: 0,
+    cacheWriteWeight: 0,
+    cacheWriteTtl: "min",
+    peak: "off",
+    contextTokens: null,
+  });
   assert.equal(DEFAULT_CONFIG.colors.heading, "muted");
   assert.equal(DEFAULT_CONFIG.colors.name, "text");
   assert.equal(DEFAULT_CONFIG.colors.active, "accent");

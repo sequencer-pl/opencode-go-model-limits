@@ -1,7 +1,8 @@
 /** @jsxImportSource @opentui/solid */
 import type { RGBA } from "@opentui/core";
-import { Show, createMemo, createSignal } from "solid-js";
+import { Show, createEffect, createMemo, createSignal } from "solid-js";
 import {
+  buildInsights,
   buildSections,
   BUILTIN_LISTS,
   clipText,
@@ -10,6 +11,9 @@ import {
   applyFetch,
   formatChangeValue,
   formatClock,
+  formatDateTime,
+  formatLimit,
+  formatPriceValue,
   loadConfig,
   loadState,
   parseCommandInput,
@@ -437,6 +441,498 @@ function Sidebar(props: {
   );
 }
 
+const INSIGHTS_PANEL_NAME = "go-model-limits.insights";
+
+const INSIGHTS_TABS = [
+  { id: "changes", label: "Changes" },
+  { id: "new", label: "New" },
+  { id: "summary", label: "Summary" },
+  { id: "details", label: "Details" },
+];
+
+const INSIGHTS_RANGES = [
+  { label: "7d", days: 7 },
+  { label: "14d", days: 14 },
+  { label: "30d", days: 30 },
+  { label: "all", days: 0 },
+];
+
+function toneColor(palette: Palette, tone: string): ColorInput {
+  if (tone === "good") return palette.good;
+  if (tone === "bad") return palette.bad;
+  if (tone === "warn" || tone === "warning") return palette.warn;
+  if (tone === "accent") return palette.accent;
+  return palette.detail;
+}
+
+function InsightsPanel(props: {
+  context: TuiV2Context;
+  panel: any;
+  config: () => any;
+  state: () => any;
+  error: () => string | null;
+  warnings: () => string[];
+  onRefresh: () => void;
+}) {
+  const palette = () => makePalette(props.context.theme, props.config().colors);
+  const width = () => Math.max(40, Number(props.panel?.width) || 80);
+  const separator = () => "─".repeat(Math.max(10, Math.min(width() - 4, 120)));
+
+  const [tab, setTab] = createSignal("changes");
+  const [rangeIndex, setRangeIndex] = createSignal(1);
+  const [detailCursor, setDetailCursor] = createSignal(0);
+  const [selectedDetailId, setSelectedDetailId] = createSignal<string | null>(null);
+
+  const range = () => INSIGHTS_RANGES[rangeIndex()] ?? INSIGHTS_RANGES[1];
+  const data = createMemo(() =>
+    buildInsights({
+      state: props.state(),
+      config: props.config(),
+      activeModel: props.context.ui.model.current(),
+      now: Date.now(),
+      rangeDays: range().days,
+    })
+  );
+  const details = () => data().details;
+  const cursorIndex = () => {
+    const list = details();
+    if (list.length === 0) return 0;
+    return Math.min(Math.max(detailCursor(), 0), list.length - 1);
+  };
+  const selectedDetail = () => details().find((entry: any) => entry.id === selectedDetailId()) ?? null;
+  const selectedBackground = () => props.context.theme?.background?.raised?.high;
+
+  let scroller: any;
+  const scrollId = () => {
+    if (tab() !== "details") return "insights-top";
+    if (selectedDetailId()) return "insights-detail-top";
+    return `insights-model-${cursorIndex()}`;
+  };
+  createEffect(() => {
+    const id = scrollId();
+    scroller?.scrollChildIntoView?.(id);
+  });
+
+  const switchTab = (id: string) => {
+    setTab(id);
+    setSelectedDetailId(null);
+  };
+
+  const nextTab = (delta: number) => {
+    const index = INSIGHTS_TABS.findIndex((item) => item.id === tab());
+    const next = INSIGHTS_TABS[(index + delta + INSIGHTS_TABS.length) % INSIGHTS_TABS.length];
+    switchTab(next.id);
+  };
+
+  const moveDetail = (delta: number) => {
+    const list = details();
+    if (list.length === 0) return;
+    setDetailCursor(Math.min(list.length - 1, Math.max(0, cursorIndex() + delta)));
+  };
+
+  const moveDetailEdge = (toEnd: boolean) => {
+    const list = details();
+    if (list.length === 0) return;
+    setDetailCursor(toEnd ? list.length - 1 : 0);
+  };
+
+  const openDetail = () => {
+    if (tab() !== "details" || selectedDetailId()) return;
+    const entry = details()[cursorIndex()];
+    if (entry) setSelectedDetailId(entry.id);
+  };
+
+  const backDetail = () => {
+    if (tab() === "details" && selectedDetailId()) setSelectedDetailId(null);
+  };
+
+  const cycleRange = () => setRangeIndex((current) => (current + 1) % INSIGHTS_RANGES.length);
+
+  props.context.keymap.layer(() => ({
+    commands: [
+      { id: "go-model-limits.insights.close", title: "Close insights", bind: "escape", run: () => props.panel.close() },
+      { id: "go-model-limits.insights.fullscreen", title: "Toggle fullscreen", bind: "f", run: () => props.panel.toggleFullscreen?.() },
+      { id: "go-model-limits.insights.refresh", title: "Refresh catalog", bind: "r", run: () => props.onRefresh() },
+      { id: "go-model-limits.insights.nextTab", title: "Next tab", bind: "tab", run: () => nextTab(1) },
+      { id: "go-model-limits.insights.prevTab", title: "Previous tab", bind: "shift+tab", run: () => nextTab(-1) },
+      { id: "go-model-limits.insights.nextTab.alt", title: "Next tab", bind: "]", run: () => nextTab(1) },
+      { id: "go-model-limits.insights.prevTab.alt", title: "Previous tab", bind: "[", run: () => nextTab(-1) },
+      ...INSIGHTS_TABS.map((item, index) => ({
+        id: `go-model-limits.insights.tab.${item.id}`,
+        title: `Tab ${item.label}`,
+        bind: String(index + 1),
+        run: () => switchTab(item.id),
+      })),
+      { id: "go-model-limits.insights.range", title: "Cycle changes range", bind: "t", run: cycleRange },
+      { id: "go-model-limits.insights.up", title: "Previous model", bind: "up", run: () => moveDetail(-1) },
+      { id: "go-model-limits.insights.up.k", title: "Previous model", bind: "k", run: () => moveDetail(-1) },
+      { id: "go-model-limits.insights.down", title: "Next model", bind: "down", run: () => moveDetail(1) },
+      { id: "go-model-limits.insights.down.j", title: "Next model", bind: "j", run: () => moveDetail(1) },
+      { id: "go-model-limits.insights.pageup", title: "Page up", bind: "pageup", run: () => moveDetail(-10) },
+      { id: "go-model-limits.insights.pagedown", title: "Page down", bind: "pagedown", run: () => moveDetail(10) },
+      { id: "go-model-limits.insights.home", title: "First model", bind: "home", run: () => moveDetailEdge(false) },
+      { id: "go-model-limits.insights.end", title: "Last model", bind: "end", run: () => moveDetailEdge(true) },
+      { id: "go-model-limits.insights.detail.open", title: "Open model details", bind: "return", run: openDetail },
+      { id: "go-model-limits.insights.detail.back", title: "Back to models", bind: "backspace", run: backDetail },
+      { id: "go-model-limits.insights.detail.back.left", title: "Back to models", bind: "left", run: backDetail },
+    ],
+  }));
+
+  const kv = (label: string, value: string, color?: ColorInput) => (
+    <box flexDirection="row">
+      <text fg={palette().detail} wrapMode="none">
+        {`  ${label.padEnd(18)}`}
+      </text>
+      <text fg={color ?? palette().name} wrapMode="none">
+        {clipText(value, Math.max(20, width() - 25))}
+      </text>
+    </box>
+  );
+
+  const monthlyLimitsText = (usage: any) => {
+    if (!usage) return "no allowance";
+    const parts: string[] = [];
+    if (usage["go"] !== null && usage["go"] !== undefined) parts.push(`go ${formatLimit(usage["go"])}`);
+    if (usage["go-plus"] !== null && usage["go-plus"] !== undefined) parts.push(`go-plus ${formatLimit(usage["go-plus"])}`);
+    if (usage["go-teams"] !== null && usage["go-teams"] !== undefined) parts.push(`go-teams ${formatLimit(usage["go-teams"])}`);
+    return parts.join(" · ") || "no allowance";
+  };
+
+  const footerKeys = () => {
+    const base = "1-4 / Tab switch tabs · t range · r refresh · f fullscreen · Esc close";
+    if (tab() === "details") {
+      if (selectedDetail()) return `Backspace / ← back · ${base}`;
+      return `↑↓ / j k select · Enter details · ${base}`;
+    }
+    return base;
+  };
+
+  const changeRow = (entry: any, key?: string) => (
+    <box flexDirection="row">
+      <text fg={palette().faint} wrapMode="none">
+        {` ${entry.when}  `}
+      </text>
+      <text fg={toneColor(palette(), entry.tone)} wrapMode="none">
+        {`${entry.arrow} `}
+      </text>
+      <text fg={palette().name} wrapMode="none">
+        {clipText(`${entry.id}  ${entry.kindLabel}  ${entry.detail}`, Math.max(20, width() - 24))}
+      </text>
+    </box>
+  );
+
+  return (
+    <box flexDirection="column" paddingLeft={1} paddingRight={1}>
+      <scrollbox
+        flexGrow={1}
+        scrollY={true}
+        ref={(target: any) => {
+          scroller = target;
+          if (target && typeof target === "object") target.focusable = false;
+        }}
+        verticalScrollbarOptions={{ visible: true }}
+      >
+        <box flexDirection="row" justifyContent="space-between">
+          <text id="insights-top" fg={palette().text} wrapMode="none">
+            <b>Go Models — Insights</b>
+          </text>
+          <text fg={palette().faint} wrapMode="none">
+            {` ${props.config().plan} · baseline ${props.config().baseline}`}
+          </text>
+        </box>
+
+        <box flexDirection="row">
+          {INSIGHTS_TABS.map((item, index) => (
+            <text
+              fg={tab() === item.id ? palette().active : palette().muted}
+              wrapMode="none"
+              onMouseDown={() => switchTab(item.id)}
+            >
+              {`${tab() === item.id ? "●" : " "} ${index + 1} ${item.label}   `}
+            </text>
+          ))}
+        </box>
+
+        <Show when={props.error()}>
+          <text fg={palette().warn} wrapMode="none">
+            {`⚠ ${clipText(props.error(), Math.max(20, width() - 4))}`}
+          </text>
+        </Show>
+        <Show when={!props.error() && props.warnings().length > 0}>
+          <text fg={palette().warn} wrapMode="none">
+            {`⚠ ${clipText(props.warnings()[0], Math.max(20, width() - 4))}`}
+          </text>
+        </Show>
+
+        <text fg={palette().faint} wrapMode="none">
+          {separator()}
+        </text>
+
+        <Show when={tab() === "changes"}>
+          <box flexDirection="row">
+            {INSIGHTS_RANGES.map((item, index) => (
+              <text
+                fg={rangeIndex() === index ? palette().active : palette().detail}
+                wrapMode="none"
+                onMouseDown={() => setRangeIndex(index)}
+              >
+                {`${rangeIndex() === index ? "●" : " "} ${item.label}  `}
+              </text>
+            ))}
+            <text fg={palette().faint} wrapMode="none">
+              {`  ${data().changes.length} shown · ${data().summary.changesTotal} total`}
+            </text>
+          </box>
+          <Show
+            when={data().changes.length > 0}
+            fallback={
+              <box flexDirection="column">
+                <text fg={palette().detail} wrapMode="none">
+                  {`  No changes recorded in range "${range().label}".`}
+                </text>
+                <text fg={palette().faint} wrapMode="none">
+                  {`  History starts after the first snapshot${
+                    data().summary.historyStart ? ` (${formatDateTime(data().summary.historyStart)})` : ""
+                  }.`}
+                </text>
+              </box>
+            }
+          >
+            {data().changes.map((entry: any) => changeRow(entry))}
+          </Show>
+        </Show>
+
+        <Show when={tab() === "new"}>
+          <text fg={palette().detail} wrapMode="none">
+            {`  New models: release_date within ${props.config().new.withinDays} days (${data().newModels.length})`}
+          </text>
+          <Show
+            when={data().newModels.length > 0}
+            fallback={
+              <text fg={palette().detail} wrapMode="none">
+                {"  No new models in the configured window."}
+              </text>
+            }
+          >
+            {data().newModels.map((model: any, index: number) => (
+              <box flexDirection="column" marginTop={index > 0 ? 1 : 0}>
+                <box flexDirection="row">
+                  <text fg={model.active ? palette().active : palette().accent} wrapMode="none">
+                    {`  ${model.active ? "●" : "✦"} `}
+                  </text>
+                  <text fg={model.active ? palette().active : palette().name} wrapMode="none">
+                    {clipText(model.name, Math.max(16, width() - 34))}
+                  </text>
+                  <text fg={palette().faint} wrapMode="none">
+                    {`  ${model.id}`}
+                  </text>
+                </box>
+                <text fg={palette().detail} wrapMode="none">
+                  {clipText(
+                    `    released ${model.releaseDate ?? "?"} · first seen ${
+                      model.firstSeen ? formatDateTime(model.firstSeen).slice(0, 10) : "—"
+                    } · ${model.multText} · ${model.limitText}`,
+                    Math.max(20, width() - 4)
+                  )}
+                </text>
+              </box>
+            ))}
+          </Show>
+        </Show>
+
+        <Show when={tab() === "summary"}>
+          <text fg={palette().heading} wrapMode="none">
+            <b>{"Configuration"}</b>
+          </text>
+          {kv("plan", data().summary.plan)}
+          {kv("baseline", data().summary.baseline)}
+          {kv("resolved baseline", `${data().summary.baselineId ?? "—"}${data().summary.baselineBurn ? ` (burn ${Number(data().summary.baselineBurn).toFixed(6)})` : ""}`)}
+          {kv("blended formula", `input + ${data().summary.outputWeight} × output`)}
+          {kv("show types", data().summary.showTypes.join(", "))}
+          <text fg={palette().heading} wrapMode="none">
+            <b>{"Catalog"}</b>
+          </text>
+          {kv("models (visible)", `${data().summary.visibleCount} of ${data().summary.catalogCount} in catalog`)}
+          {kv("paid models", String(data().summary.paidCount))}
+          {kv("no limit", String(data().summary.noLimitCount))}
+          {kv("new models", String(data().summary.newCount))}
+          {kv(
+            "all types",
+            Object.entries(data().summary.typeCounts)
+              .map(([type, count]) => `${type} ${count}`)
+              .join(" · ") || "—"
+          )}
+          <text fg={palette().heading} wrapMode="none">
+            <b>{"Extremes"}</b>
+          </text>
+          {kv(
+            "cheapest",
+            data().summary.cheapest
+              ? `${data().summary.cheapest.name} · ${data().summary.cheapest.multText} · ${data().summary.cheapest.limitText}`
+              : "—",
+            data().summary.cheapest ? specColor(palette(), data().summary.cheapest.colorSpec) : undefined
+          )}
+          {kv(
+            "most expensive",
+            data().summary.mostExpensive
+              ? `${data().summary.mostExpensive.name} · ${data().summary.mostExpensive.multText} · ${data().summary.mostExpensive.limitText}`
+              : "—",
+            data().summary.mostExpensive ? specColor(palette(), data().summary.mostExpensive.colorSpec) : undefined
+          )}
+          <text fg={palette().heading} wrapMode="none">
+            <b>{"History"}</b>
+          </text>
+          {kv("changes in range", `${data().summary.changesInRange} of ${data().summary.changesTotal} total`)}
+          {kv("history since", data().summary.historyStart ? formatDateTime(data().summary.historyStart) : "—")}
+          {kv("first snapshot", data().summary.firstSnapshotAt ? formatDateTime(data().summary.firstSnapshotAt) : "—")}
+          {kv("last refresh", data().summary.lastSuccessAt ? formatDateTime(data().summary.lastSuccessAt) : "—")}
+        </Show>
+
+        <Show when={tab() === "details"}>
+          <Show
+            when={selectedDetail()}
+            fallback={
+              <box flexDirection="column">
+                <text fg={palette().detail} wrapMode="none">
+                  {`  Select a model (${details().length})`}
+                </text>
+                <Show
+                  when={details().length > 0}
+                  fallback={
+                    <text fg={palette().detail} wrapMode="none">
+                      {"  No models match showTypes in the loaded catalog."}
+                    </text>
+                  }
+                >
+                  {details().map((model: any, index: number) => {
+                    const activeCursor = index === cursorIndex();
+                    const mark = model.active ? "●" : model.isNew ? "✦" : " ";
+                    return (
+                      <text
+                        id={`insights-model-${index}`}
+                        fg={activeCursor ? palette().active : palette().name}
+                        bg={activeCursor ? selectedBackground() : undefined}
+                        wrapMode="none"
+                        onMouseDown={() => {
+                          setDetailCursor(index);
+                          setSelectedDetailId(model.id);
+                        }}
+                      >
+                        {`${activeCursor ? "›" : " "} ${mark} ${model.multText.padEnd(5)} ${clipText(
+                          model.name,
+                          Math.max(12, width() - 34)
+                        )} ${model.limitText}`}
+                      </text>
+                    );
+                  })}
+                </Show>
+              </box>
+            }
+          >
+            {(detail: () => any) => (
+              <box flexDirection="column">
+                <box flexDirection="row">
+                  <text id="insights-detail-top" fg={detail().active ? palette().active : palette().name} wrapMode="none">
+                    <b>{detail().name}</b>
+                  </text>
+                  <text fg={palette().faint} wrapMode="none">
+                    {`  ${detail().id}${detail().active ? " · active" : ""}${detail().isNew ? " · new" : ""}`}
+                  </text>
+                </box>
+                <text fg={palette().faint} wrapMode="none">
+                  {separator()}
+                </text>
+                <text fg={palette().heading} wrapMode="none">
+                  <b>{"Formula"}</b>
+                </text>
+                {kv(
+                  "blended /1M",
+                  `${formatPriceValue(detail().input)} + ${props.config().outputWeight} × ${formatPriceValue(detail().output)} = ${formatPriceValue(detail().blended)}`
+                )}
+                {kv("monthly limit", detail().limitText)}
+                {kv(
+                  "burn",
+                  detail().burn !== null && detail().burn !== undefined
+                    ? `${Number(detail().burn).toFixed(6)} per 1M / $`
+                    : "?"
+                )}
+                {kv(
+                  "baseline",
+                  `${detail().baselineId ?? "—"}${
+                    detail().baselineBurn ? ` (${Number(detail().baselineBurn).toFixed(6)})` : ""
+                  }`
+                )}
+                {kv(
+                  "multiplier",
+                  `${detail().multText}${detail().noLimit ? " · no allowance consumed" : ""}`,
+                  specColor(palette(), detail().colorSpec)
+                )}
+                <text fg={palette().heading} wrapMode="none">
+                  <b>{"Prices & limits"}</b>
+                </text>
+                {kv("input / output", `${formatPriceValue(detail().input)} / ${formatPriceValue(detail().output)} per 1M`)}
+                {kv(
+                  "cache",
+                  `read ${
+                    detail().cacheRead !== null && detail().cacheRead !== undefined
+                      ? formatPriceValue(detail().cacheRead)
+                      : "—"
+                  } · write ${detail().cacheWrite ? "configured" : "—"}`
+                )}
+                {kv("monthly limits", monthlyLimitsText(detail().monthlyUsage))}
+                {kv(
+                  "price rules",
+                  `${detail().multipliers ? "peak multipliers" : "no peak rules"} · ${
+                    detail().inputOverrides || detail().outputOverrides ? "context tiers" : "no tiers"
+                  }`
+                )}
+                <text fg={palette().heading} wrapMode="none">
+                  <b>{"Model"}</b>
+                </text>
+                {kv("type", detail().type)}
+                {kv("context", detail().context !== null && detail().context !== undefined ? String(detail().context) : "—")}
+                {kv("released", detail().releaseDate ?? "—")}
+                {kv("first seen", detail().firstSeen ? formatDateTime(detail().firstSeen) : "—")}
+                {kv(
+                  "flags",
+                  [
+                    detail().featured ? "featured" : "",
+                    detail().zdr === true ? "zdr" : "",
+                    detail().training === true ? "trains on data" : "",
+                    detail().limitedRegions ? "limited regions" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") || "—"
+                )}
+                <text fg={palette().heading} wrapMode="none">
+                  <b>{`History (${detail().history.length})`}</b>
+                </text>
+                <Show
+                  when={detail().history.length > 0}
+                  fallback={
+                    <text fg={palette().detail} wrapMode="none">
+                      {"  No recorded changes for this model yet."}
+                    </text>
+                  }
+                >
+                  {detail().history.map((entry: any) => changeRow(entry))}
+                </Show>
+              </box>
+            )}
+          </Show>
+        </Show>
+
+        <text fg={palette().faint} wrapMode="none">
+          {""}
+        </text>
+        <text fg={palette().detail} wrapMode="none">
+          {clipText(` ${footerKeys()}`, Math.max(20, width() - 2))}
+        </text>
+      </scrollbox>
+    </box>
+  );
+}
+
 const setup = async (context: TuiV2Context) => {
   const initialConfig = loadConfig();
   const initialStorage = loadState();
@@ -589,7 +1085,7 @@ const setup = async (context: TuiV2Context) => {
     return parts.join(" · ");
   };
 
-  const USAGE = "/go-models [status | refresh | toggle | favorite [id] | settings | help]";
+  const USAGE = "/go-models [status | refresh | toggle | favorite [id] | insights | settings | help]";
 
   const showHelp = () => {
     const lines = [
@@ -598,6 +1094,7 @@ const setup = async (context: TuiV2Context) => {
       "/go-models refresh — reload config and fetch the catalog now",
       "/go-models toggle — show or hide the sidebar panel",
       "/go-models favorite [model-id] — open the favorites picker or toggle one model",
+      "/go-models insights — open the Insights panel (Changes / New / Summary / Details)",
       "/go-models settings — open the settings wizard",
       "/go-models help — this help",
       `Config: ${resolveConfigPath()}`,
@@ -1370,6 +1867,17 @@ const setup = async (context: TuiV2Context) => {
     }
   };
 
+  const openInsights = () => {
+    const current = context.ui.panel.current?.();
+    if (current?.name === INSIGHTS_PANEL_NAME) {
+      context.ui.panel.close();
+      return;
+    }
+    if (!context.ui.panel.open(INSIGHTS_PANEL_NAME)) {
+      showToast("Open a session first, then run /go-models insights", "warning");
+    }
+  };
+
   const openMenu = async () => {
     const dialog = context.ui.dialog;
     if (!dialog || typeof dialog.select !== "function") {
@@ -1396,6 +1904,11 @@ const setup = async (context: TuiV2Context) => {
           description: "Toggle favorite models with a searchable picker",
         },
         {
+          title: "Insights…",
+          value: "insights",
+          description: "Open the Insights panel: changes, new models, summary, details",
+        },
+        {
           title: "Settings…",
           value: "settings",
           description: "Edit plan, display, icons, colors, history, lists and sections",
@@ -1415,6 +1928,7 @@ const setup = async (context: TuiV2Context) => {
     if (choice === "refresh") await manualRefresh();
     else if (choice === "toggle") toggleVisible();
     else if (choice === "favorite") await openListPicker(favoritesListName());
+    else if (choice === "insights") openInsights();
     else if (choice === "settings") await openSettings();
     else if (choice === "status") showToast(statusMessage(), "info");
     else if (choice === "help") showHelp();
@@ -1429,6 +1943,10 @@ const setup = async (context: TuiV2Context) => {
     const parts = arg.split(/\s+/).filter(Boolean);
     const command = parts[0] ?? "";
     const target = parts.slice(1).join(" ");
+    if (command === "insights" || command === "insight") {
+      openInsights();
+      return;
+    }
     if (command === "favorite" || command === "favorites" || command === "fav") {
       const listName = favoritesListName();
       if (!target) {
@@ -1473,7 +1991,7 @@ const setup = async (context: TuiV2Context) => {
       {
         id: "go-model-limits.command",
         title: "Go Models",
-        description: "Open menu; arguments: status | refresh | toggle | favorite [id] | settings | help",
+        description: "Open menu; arguments: status | refresh | toggle | favorite [id] | insights | settings | help",
         group: "Go Models",
         slash: { name: "go-models", arguments: true as const },
         run: runSlash,
@@ -1505,6 +2023,15 @@ const setup = async (context: TuiV2Context) => {
           await openSettings();
         },
       },
+      {
+        id: "go-model-limits.insights",
+        title: "Go Models: Insights",
+        group: "Go Models",
+        palette: true as const,
+        run: () => {
+          openInsights();
+        },
+      },
     ],
   }));
 
@@ -1523,6 +2050,25 @@ const setup = async (context: TuiV2Context) => {
           update={update}
           expanded={expanded}
           updateExpanded={updateExpanded}
+        />
+      </Show>
+    ),
+  });
+
+  context.ui.slot({
+    append: "session.panel",
+    render: (panel: any) => (
+      <Show when={panel.name === INSIGHTS_PANEL_NAME}>
+        <InsightsPanel
+          context={context}
+          panel={panel}
+          config={config}
+          state={state}
+          error={error}
+          warnings={warnings}
+          onRefresh={() => {
+            void refresh({ announce: false });
+          }}
         />
       </Show>
     ),

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   applyFetch,
+  buildInsights,
   buildSections,
   computeMetrics,
   defaultState,
@@ -771,6 +772,98 @@ test("favoritesList config and toggleModelInList", () => {
   assert.deepEqual(toggleModelInList(["glm-5.3"], "glm-5.3"), []);
   assert.deepEqual(toggleModelInList(["glm-5.3", "gpt-6-luna"], "hy4-flash"), ["glm-5.3", "gpt-6-luna", "hy4-flash"]);
   assert.deepEqual(toggleModelInList(["glm-5.3", "gpt-6-luna"], "glm-5.3"), ["gpt-6-luna"]);
+});
+
+test("buildInsights formats changes, new models, summary and details", () => {
+  const cfg = baseConfig({ baseline: "deepseek-v4.1-flash" });
+  const first = applyFetch({ state: initialState(), models: models(), config: cfg, now: NOW });
+  const raw2 = JSON.parse(JSON.stringify(RAW_MODELS));
+  raw2.find((m) => m.id === "glm-5.3").go.monthly_usage.go = 15;
+  raw2.find((m) => m.id === "gpt-6-luna").cost.text.input.price = 0.2;
+  raw2.push(rawModel({ id: "fresh-model", name: "Fresh Model" }));
+  const second = applyFetch({
+    state: first.state,
+    models: normalizeApiModels({ data: raw2.filter((m) => m.id !== "beam-contributor") }),
+    config: cfg,
+    now: NOW + 60000,
+  });
+  assert.ok(second.entries.length >= 4);
+
+  const insights = buildInsights({
+    state: second.state,
+    config: cfg,
+    activeModel: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" },
+    now: NOW + 120000,
+    rangeDays: 7,
+  });
+
+  assert.equal(insights.changes.length, second.entries.length);
+  const limit = insights.changes.find((c) => c.kind === "limit" && c.id === "glm-5.3");
+  assert.equal(limit.kindLabel, "LIMIT");
+  assert.equal(limit.detail, "go: $200 → $15");
+  assert.equal(limit.arrow, "↓");
+  assert.equal(limit.tone, "bad");
+  assert.equal(limit.modelName, "GLM-5.3");
+
+  const price = insights.changes.find((c) => c.kind === "price" && c.id === "gpt-6-luna");
+  assert.equal(price.kindLabel, "PRICE");
+  assert.equal(price.detail, "input: $0.1 → $0.2");
+  assert.equal(price.arrow, "↑");
+  assert.equal(price.tone, "bad");
+
+  const added = insights.changes.find((c) => c.kind === "added");
+  assert.equal(added.kindLabel, "NEW");
+  assert.equal(added.arrow, "✦");
+  assert.equal(added.tone, "good");
+  const removed = insights.changes.find((c) => c.kind === "removed");
+  assert.equal(removed.kindLabel, "REMOVED");
+  assert.equal(removed.arrow, "×");
+
+  assert.deepEqual(
+    insights.newModels.map((m) => m.id).sort(),
+    ["deepseek-v4.1-flash", "subq-savant-1.4", "subq-savant-1.5"]
+  );
+  const deepseekNew = insights.newModels.find((m) => m.id === "deepseek-v4.1-flash");
+  assert.equal(deepseekNew.firstSeen, new Date(NOW).toISOString());
+  assert.equal(deepseekNew.limitText, "$100");
+
+  const s = insights.summary;
+  assert.equal(s.plan, "go");
+  assert.equal(s.baseline, "deepseek-v4.1-flash");
+  assert.equal(s.baselineId, "deepseek-v4.1-flash");
+  assert.equal(s.visibleCount, 7);
+  assert.equal(s.noLimitCount, 0);
+  assert.equal(s.newCount, 3);
+  assert.equal(s.catalogCount, 8);
+  assert.equal(s.typeCounts.chat, 7);
+  assert.equal(s.typeCounts.embedding, 1);
+  assert.equal(s.cheapest.id, "hy4-flash");
+  assert.equal(s.mostExpensive.id, "glm-5.3");
+  assert.equal(s.changesInRange, second.entries.length);
+  assert.equal(s.changesTotal, second.entries.length);
+  assert.ok(s.historyStart);
+  assert.ok(s.historyEnd);
+
+  assert.equal(insights.details.length, 7);
+  assert.equal(insights.details[0].id, "hy4-flash");
+  const glmDetail = insights.details.find((d) => d.id === "glm-5.3");
+  assert.equal(glmDetail.limitText, "$15");
+  assert.equal(glmDetail.input, 1.4);
+  assert.equal(glmDetail.output, 4.4);
+  assert.equal(glmDetail.burn > 0, true);
+  assert.equal(glmDetail.history.length, 1);
+  assert.equal(glmDetail.history[0].detail, "go: $200 → $15");
+  const dsDetail = insights.details.find((d) => d.id === "deepseek-v4.1-flash");
+  assert.equal(dsDetail.active, true);
+  assert.equal(dsDetail.multText, "1.0x");
+
+  const later = NOW + 100 * 86400000;
+  const emptyRange = buildInsights({ state: second.state, config: cfg, now: later, rangeDays: 30 });
+  assert.equal(emptyRange.changes.length, 0);
+  assert.equal(emptyRange.summary.changesTotal, second.entries.length);
+  assert.equal(emptyRange.newModels.length, 0);
+  const allRange = buildInsights({ state: second.state, config: cfg, now: later, rangeDays: 0 });
+  assert.equal(allRange.changes.length, second.entries.length);
 });
 
 test("DEFAULT_CONFIG is stable for fresh installs", () => {

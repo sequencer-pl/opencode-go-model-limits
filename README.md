@@ -339,20 +339,45 @@ limit or price changes, the plugin shows a toast (configurable under `alerts`).
 ## Commands
 
 - `/go-models` (no arguments) — opens an action menu: Refresh now, Toggle sidebar
-  panel, Manage favorites, Settings, Status, Help / usage.
+  panel, Manage favorites, Insights, Settings, Status, Help / usage.
 - `/go-models status` — summary toast: model counts, last refresh, config warnings.
 - `/go-models refresh` (alias `reload`) — reload config and fetch immediately.
 - `/go-models toggle` — show or hide the sidebar panel.
 - `/go-models favorite [model-id]` (aliases `fav`, `favorites`) — open the searchable
   favorites picker, or toggle one model by id.
+- `/go-models insights` (alias `insight`) — open the Insights panel (toggles it).
 - `/go-models settings` (alias `config`) — open the settings wizard.
 - `/go-models help` (aliases `?`, `-h`, `--help`) — list commands and the config path.
 - An unknown argument shows the usage line in a warning toast.
 - Command palette: **Go Models: Refresh**, **Go Models: Toggle sidebar panel**,
-  **Go Models: Settings**.
+  **Go Models: Insights**, **Go Models: Settings**.
 
 The panel header toggles the whole panel; each section header toggles that section.
 Section collapse state and panel visibility persist in OpenCode's plugin storage.
+
+## Insights panel
+
+`/go-models insights` opens a full-screen session panel (`session.panel`) with four
+tabs:
+
+- **Changes** — recorded history sorted newest first, with a `7d / 14d / 30d / all`
+  range filter (`t` cycles). Each row shows time, arrow, model id, kind (`LIMIT`,
+  `PRICE`, `NEW`, `REMOVED`) and the `old → new` detail. History starts with the first
+  snapshot; before anything changes it explains that no changes have been recorded yet.
+- **New** — models whose `release_date` is inside `new.withinDays`, with release date,
+  first-seen date, multiplier and monthly limit.
+- **Summary** — plan, baseline (and its burn), blended formula, show-types, catalog
+  counts (paid, no-limit, new, per-type breakdown), cheapest and most expensive model,
+  changes in range/total, history start, first snapshot and last refresh.
+- **Details** — sortable model list (cursor `↑/↓` or `j/k`, `PageUp/PageDown`,
+  `Home/End`); `Enter` opens the model card with the full formula breakdown
+  (`input + outputWeight × output`, limit, burn, baseline, multiplier), prices, cache,
+  monthly limits per plan, price-rule flags, metadata and that model's change history.
+  `Backspace` or `←` returns to the list.
+
+Keyboard: `1-4`, `Tab` / `Shift+Tab` (or `[` / `]`) switch tabs; `t` cycles the
+Changes range; `r` refreshes the catalog; `f` toggles fullscreen; `Esc` closes the
+panel. Tab headers, range labels and the model list are also clickable.
 
 ## Settings wizard
 
@@ -401,8 +426,9 @@ use empty input to clear the override.
 
 ## Roadmap
 
-- v0.2: `/go-models insights` full-screen panel with Changes / New / Summary tabs.
-- Later: tier and peak-aware pricing, per-section overrides, export.
+- Pricing v2: optional peak-hour (current/average) and cache/context-tier aware
+  formulas (`pricing.peak`, cache weights), defaulting to the current blended formula.
+- Later: publishing to GitHub/npm, export, more Insights polish.
 
 ## Development
 

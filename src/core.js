@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyEdits, modify } from "jsonc-parser";
 
-export const PLUGIN_VERSION = "0.1.8";
+export const PLUGIN_VERSION = "0.2.0";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -1525,6 +1525,221 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
     active: activeView
       ? { id: activeView.id, name: activeView.name, limitText: activeView.limitText, multText: activeView.multText }
       : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Insights data
+// ---------------------------------------------------------------------------
+
+export function formatDateTime(value) {
+  const ms = toMs(value);
+  const date = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+const HISTORY_FIELD_LABELS = {
+  input: "input",
+  output: "output",
+  cacheRead: "cache read",
+  cacheWrite: "cache write",
+  inputOverrides: "input tiers",
+  outputOverrides: "output tiers",
+  multipliers: "peak rules",
+};
+
+function historyEntryView(entry, glyphs, modelById) {
+  const id = String(entry.id ?? "");
+  const model = modelById?.get(id);
+  const arrowFor = (direction) =>
+    direction === "up" ? glyphs.up : direction === "down" ? glyphs.down : glyphs.changed;
+
+  let kindLabel = "CHANGE";
+  let detail = "";
+  let arrow = arrowFor(entry.direction);
+  let tone = changeTone(entry) ?? "warn";
+
+  if (entry.kind === "limit") {
+    kindLabel = "LIMIT";
+    detail = `${entry.field}: ${formatLimit(entry.old)} → ${formatLimit(entry.new)}`;
+  } else if (entry.kind === "price") {
+    kindLabel = "PRICE";
+    const fieldLabel = HISTORY_FIELD_LABELS[entry.field] ?? entry.field;
+    if (["input", "output", "cacheRead"].includes(entry.field)) {
+      detail = `${fieldLabel}: ${formatPriceValue(entry.old)} → ${formatPriceValue(entry.new)}`;
+    } else {
+      detail = `${fieldLabel} changed`;
+    }
+  } else if (entry.kind === "added") {
+    kindLabel = "NEW";
+    detail = entry.new ? `added: ${entry.new}` : "added to catalog";
+    arrow = glyphs.new;
+    tone = "good";
+  } else if (entry.kind === "removed") {
+    kindLabel = "REMOVED";
+    detail = entry.old ? `removed: ${entry.old}` : "removed from catalog";
+    arrow = "×";
+    tone = "warn";
+  }
+
+  return {
+    at: entry.at,
+    when: formatDateTime(entry.at),
+    kind: entry.kind,
+    id,
+    modelName: model?.name ?? id,
+    kindLabel,
+    detail,
+    arrow,
+    tone,
+    field: entry.field,
+    old: entry.old,
+    new: entry.new,
+    direction: entry.direction,
+  };
+}
+
+export function buildInsights({ state, config, activeModel = null, now = Date.now(), rangeDays = 0 }) {
+  const nowMs = toMs(now);
+  const models = Object.values(isObject(state?.models) ? state.models : {});
+  const showTypes = config.showTypes ?? SHOW_TYPES_DEFAULT;
+  const metrics = computeMetrics(models, config);
+  const views = finalizeViews(metrics, config, { activeModel, now: nowMs });
+  const visible = views.filter((v) => showTypes.includes(v.type));
+  const modelById = new Map(views.map((v) => [v.id, v]));
+  const history = Array.isArray(state?.history) ? state.history : [];
+  const glyphs = { ...DEFAULT_ICON_GLYPHS, ...(config.icons?.glyphs ?? {}) };
+  const cutoff = rangeDays > 0 ? nowMs - rangeDays * DAY_MS : null;
+  const historyInRange = history.filter((entry) => {
+    const at = Date.parse(entry.at);
+    return Number.isFinite(at) && (cutoff === null || at >= cutoff);
+  });
+  const sortedHistory = [...historyInRange].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const changes = sortedHistory.map((entry) => historyEntryView(entry, glyphs, modelById));
+
+  const newModels = visible
+    .filter((v) => v.isNew)
+    .sort((a, b) => {
+      const da = a.releaseDate ? Date.parse(a.releaseDate) : -Infinity;
+      const db = b.releaseDate ? Date.parse(b.releaseDate) : -Infinity;
+      return db - da || a.name.localeCompare(b.name);
+    })
+    .map((v) => ({
+      id: v.id,
+      name: v.name,
+      type: v.type,
+      releaseDate: v.releaseDate,
+      lastUpdated: v.model.lastUpdated ?? null,
+      firstSeen: state?.firstSeen?.[v.id] ?? null,
+      multText: v.multText,
+      limitText: v.limitText,
+      colorClass: v.colorClass,
+      colorSpec: v.colorSpec,
+      active: v.isActive,
+    }));
+
+  const paid = visible.filter((v) => !v.noLimit && v.burn !== null);
+  const paidByBurn = [...paid].sort((a, b) => a.burn - b.burn);
+  const descriptive = (v) =>
+    v
+      ? {
+          id: v.id,
+          name: v.name,
+          multText: v.multText,
+          limitText: v.limitText,
+          colorClass: v.colorClass,
+          colorSpec: v.colorSpec,
+        }
+      : null;
+
+  const typeCounts = {};
+  for (const model of models) {
+    const type = model.type ?? "unknown";
+    typeCounts[type] = (typeCounts[type] ?? 0) + 1;
+  }
+  const historyTimes = history
+    .map((entry) => Date.parse(entry.at))
+    .filter((value) => Number.isFinite(value))
+    .sort((a, b) => a - b);
+
+  const detailViews = [...visible].sort((a, b) => {
+    const ka = a.noLimit || a.burn === null ? Infinity : a.burn;
+    const kb = b.noLimit || b.burn === null ? Infinity : b.burn;
+    return ka - kb || a.name.localeCompare(b.name);
+  });
+
+  const details = detailViews.map((v) => {
+    const modelHistory = history
+      .filter((entry) => entry.id === v.id)
+      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+      .map((entry) => historyEntryView(entry, glyphs, modelById));
+    const price = v.model.price ?? {};
+    return {
+      id: v.id,
+      name: v.name,
+      type: v.type,
+      active: v.isActive,
+      isNew: v.isNew,
+      noLimit: v.noLimit,
+      multValue: v.multValue,
+      multText: v.multText,
+      limitText: v.limitText,
+      colorClass: v.colorClass,
+      colorSpec: v.colorSpec,
+      input: price.input ?? null,
+      output: price.output ?? null,
+      cacheRead: price.cacheRead ?? null,
+      cacheWrite: price.cacheWrite ?? null,
+      inputOverrides: price.inputOverrides ?? null,
+      outputOverrides: price.outputOverrides ?? null,
+      multipliers: price.multipliers ?? null,
+      context: v.context,
+      blended: v.blended,
+      limit: v.limit,
+      burn: v.burn,
+      baselineBurn: metrics.baselineBurn,
+      baselineId: metrics.baselineId,
+      monthlyUsage: v.model.monthlyUsage ?? null,
+      releaseDate: v.releaseDate,
+      lastUpdated: v.lastUpdated,
+      firstSeen: state?.firstSeen?.[v.id] ?? null,
+      training: v.model.training ?? null,
+      zdr: v.model.zdr ?? null,
+      limitedRegions: v.model.limitedRegions === true,
+      featured: v.model.featured === true,
+      history: modelHistory,
+    };
+  });
+
+  return {
+    now: nowMs,
+    rangeDays,
+    changes,
+    newModels,
+    details,
+    summary: {
+      plan: config.plan,
+      baseline: config.baseline,
+      baselineId: metrics.baselineId,
+      baselineBurn: metrics.baselineBurn,
+      outputWeight: config.outputWeight,
+      showTypes: [...showTypes],
+      visibleCount: visible.length,
+      paidCount: paid.length,
+      noLimitCount: visible.filter((v) => v.noLimit).length,
+      newCount: newModels.length,
+      catalogCount: models.length,
+      typeCounts,
+      cheapest: descriptive(paidByBurn[0] ?? null),
+      mostExpensive: descriptive(paidByBurn[paidByBurn.length - 1] ?? null),
+      changesInRange: changes.length,
+      changesTotal: history.length,
+      historyStart: historyTimes.length ? new Date(historyTimes[0]).toISOString() : null,
+      historyEnd: historyTimes.length ? new Date(historyTimes[historyTimes.length - 1]).toISOString() : null,
+      firstSnapshotAt: state?.firstSeenAt ?? null,
+      lastSuccessAt: state?.lastSuccessAt ?? null,
+    },
   };
 }
 

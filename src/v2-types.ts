@@ -6,16 +6,28 @@ export type TuiStore<T> = readonly [T | (() => T), (mutation: (draft: T) => void
 
 export type TuiToastVariant = "info" | "success" | "warning" | "error";
 
+export type TuiPanelInput = {
+  readonly name: string;
+  readonly sessionID: string;
+  readonly width: number;
+  readonly presentation: "panel" | "fullscreen";
+  readonly focused: boolean;
+  readonly focus: () => void;
+  readonly close: () => void;
+  readonly toggleFullscreen: () => void;
+};
+
+export type TuiSlotClaim =
+  | { append: "sidebar.content"; render: (input: { sessionID: string }) => unknown }
+  | { append: "session.panel"; render: (input: TuiPanelInput) => unknown };
+
 export type TuiV2Context = {
   theme: Record<string, any>;
   keymap: {
     layer: (factory: () => unknown) => unknown;
   };
   ui: {
-    slot: (claim: {
-      append: "sidebar.content";
-      render: (input: { sessionID: string }) => unknown;
-    }) => () => void;
+    slot: (claim: TuiSlotClaim) => () => void;
     toast: {
       show: (options: {
         title?: string;
@@ -51,8 +63,14 @@ export type TuiV2Context = {
       }) => Promise<boolean | undefined>;
       alert: (options: { title: string; message: string }) => Promise<void>;
     };
+    panel: {
+      open: (name: string, options?: { presentation?: "panel" | "fullscreen" }) => boolean;
+      close: () => void;
+      current: () => { name: string; sessionID: string } | undefined;
+    };
   };
   storage: {
     store: <T extends object>(key: string, options: { initial: T }) => TuiStore<T>;
+    memory: <T extends object>(key: string, options: { initial: T }) => TuiStore<T>;
   };
 };

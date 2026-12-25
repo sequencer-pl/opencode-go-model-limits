@@ -14,6 +14,7 @@ import {
   normalizeConfig,
   normalizeModel,
   parseJsonc,
+  parseCommandInput,
   parseState,
   pruneHistory,
   resolveConfigPath,
@@ -99,6 +100,19 @@ test("parseJsonc handles comments, URLs in strings and trailing commas", () => {
 test("parseJsonc throws on broken JSON", () => {
   assert.throws(() => parseJsonc("{ nope"));
   assert.throws(() => parseJsonc('{"a": "unterminated'));
+});
+
+test("parseCommandInput strips the leading slash command token", () => {
+  assert.equal(parseCommandInput("/go-models"), "");
+  assert.equal(parseCommandInput("/go-models "), "");
+  assert.equal(parseCommandInput("/go-models refresh"), "refresh");
+  assert.equal(parseCommandInput("/go-models   Toggle "), "toggle");
+  assert.equal(parseCommandInput("/go-models help"), "help");
+  assert.equal(parseCommandInput("refresh"), "refresh");
+  assert.equal(parseCommandInput("  STATUS  "), "status");
+  assert.equal(parseCommandInput(undefined), "");
+  assert.equal(parseCommandInput("/go-models ?"), "?");
+  assert.equal(parseCommandInput("go-models refresh"), "refresh");
 });
 
 test("resolve paths respect XDG and explicit overrides", () => {

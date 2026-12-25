@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const PLUGIN_VERSION = "0.1.2";
+export const PLUGIN_VERSION = "0.1.3";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -1336,6 +1336,21 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
 
 export function readStoreValue(value) {
   return typeof value === "function" ? value() : value;
+}
+
+// Slash commands registered with `arguments: true` receive the raw prompt
+// input, including the command token itself (`/go-models refresh`). Strip a
+// leading slash command and return the lower-cased argument text.
+export function parseCommandInput(input, commandNames = ["go-models"]) {
+  const tokens = String(input ?? "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length > 0) {
+    const first = tokens[0].toLowerCase();
+    if (first.startsWith("/") || commandNames.includes(first)) tokens.shift();
+  }
+  return tokens.join(" ").trim().toLowerCase();
 }
 
 export function isoOrNow(value) {

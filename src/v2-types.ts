@@ -27,6 +27,13 @@ export type TuiV2Context = {
     model: {
       current: () => { providerID?: string; modelID?: string; variant?: string } | undefined;
     };
+    dialog?: {
+      select: <T>(options: {
+        title: string;
+        placeholder?: string;
+        options: readonly { title: string; value: T; description?: string; footer?: string }[];
+      }) => Promise<T | undefined>;
+    };
   };
   storage: {
     store: <T extends object>(key: string, options: { initial: T }) => TuiStore<T>;

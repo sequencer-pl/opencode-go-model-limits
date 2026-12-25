@@ -286,10 +286,13 @@ limit or price changes, the plugin shows a toast (configurable under `alerts`).
 
 ## Commands
 
-- `/go-models` or `/go-models status` — summary toast: model counts, last refresh,
-  config warnings.
-- `/go-models refresh` — reload config and fetch immediately.
+- `/go-models` (no arguments) — opens an action menu: Refresh now, Toggle sidebar
+  panel, Status, Help / usage.
+- `/go-models status` — summary toast: model counts, last refresh, config warnings.
+- `/go-models refresh` (alias `reload`) — reload config and fetch immediately.
 - `/go-models toggle` — show or hide the sidebar panel.
+- `/go-models help` (aliases `?`, `-h`, `--help`) — list commands and the config path.
+- An unknown argument shows the usage line in a warning toast.
 - Command palette: **Go Models: Refresh**, **Go Models: Toggle sidebar panel**.
 
 The panel header toggles the whole panel; each section header toggles that section.

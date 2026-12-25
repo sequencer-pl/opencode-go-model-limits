@@ -10,6 +10,7 @@ import {
   formatClock,
   loadConfig,
   loadState,
+  parseCommandInput,
   readStoreValue,
   resolveConfigPath,
   resolveStatePath,
@@ -556,8 +557,64 @@ const setup = async (context: TuiV2Context) => {
     return parts.join(" · ");
   };
 
+  const USAGE = "/go-models [status | refresh | toggle | help]";
+
+  const showHelp = () => {
+    const lines = [
+      "/go-models (no arguments) — open the action menu",
+      "/go-models status — model counts, last refresh, config warnings",
+      "/go-models refresh — reload config and fetch the catalog now",
+      "/go-models toggle — show or hide the sidebar panel",
+      "/go-models help — this help",
+      `Config: ${resolveConfigPath()}`,
+    ];
+    showToast(lines.join("\n"), "info", "Go Models help");
+  };
+
+  const openMenu = async () => {
+    const dialog = context.ui.dialog;
+    if (!dialog || typeof dialog.select !== "function") {
+      showToast(`${statusMessage()}\nUsage: ${USAGE}`, "info");
+      return;
+    }
+    const count = Object.keys(state().models ?? {}).length;
+    const choice = await dialog.select<string>({
+      title: `Go Models — ${count} models`,
+      options: [
+        {
+          title: "Refresh now",
+          value: "refresh",
+          description: "Reload config and fetch the Go model catalog now",
+        },
+        {
+          title: "Toggle sidebar panel",
+          value: "toggle",
+          description: store().visible !== false ? "Hide the sidebar panel" : "Show the sidebar panel",
+        },
+        {
+          title: "Status",
+          value: "status",
+          description: "Model counts, last refresh time and config warnings",
+        },
+        {
+          title: "Help / usage",
+          value: "help",
+          description: "List all /go-models commands and the config path",
+        },
+      ],
+    });
+    if (choice === "refresh") await manualRefresh();
+    else if (choice === "toggle") toggleVisible();
+    else if (choice === "status") showToast(statusMessage(), "info");
+    else if (choice === "help") showHelp();
+  };
+
   const runSlash = async (input?: string) => {
-    const arg = String(input ?? "").trim().toLowerCase();
+    const arg = parseCommandInput(input);
+    if (arg === "" || arg === "menu") {
+      await openMenu();
+      return;
+    }
     if (arg === "refresh" || arg === "reload") {
       await manualRefresh();
       return;
@@ -566,11 +623,15 @@ const setup = async (context: TuiV2Context) => {
       toggleVisible();
       return;
     }
-    if (arg === "status" || arg === "") {
+    if (arg === "status") {
       showToast(statusMessage(), "info");
       return;
     }
-    showToast("Usage: /go-models [status | refresh | toggle]", "warning");
+    if (arg === "help" || arg === "?" || arg === "-h" || arg === "--help") {
+      showHelp();
+      return;
+    }
+    showToast(`Unknown "${arg}". Usage: ${USAGE} (or /go-models for the menu)`, "warning");
   };
 
   context.keymap.layer(() => ({
@@ -579,7 +640,7 @@ const setup = async (context: TuiV2Context) => {
       {
         id: "go-model-limits.command",
         title: "Go Models",
-        description: "Go model limits: status, refresh or toggle panel",
+        description: "Open menu; arguments: status | refresh | toggle | help",
         group: "Go Models",
         slash: { name: "go-models", arguments: true as const },
         run: runSlash,

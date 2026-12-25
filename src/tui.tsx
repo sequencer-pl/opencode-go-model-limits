@@ -907,7 +907,7 @@ const setup = async (context: TuiV2Context) => {
       const choice = await d.select({
         title: "Settings — Colors & palettes",
         options: [
-          { title: `Palette: ${c.colors.palette}`, value: "palette", description: "traffic | ocean | rainbow | grayscale | custom" },
+          { title: `Palette: ${c.colors.palette}`, value: "palette", description: VALID_PALETTES.join(" | ") },
           { title: `Palette scale: ${c.colors.paletteScale}`, value: "scale", description: "log or linear interpolation for gradient palettes" },
           { title: `Palette range: ${c.colors.paletteMin}..${c.colors.paletteMax}`, value: "bounds", description: "Multiplier range mapped to the first/last gradient stop" },
           { title: `Custom stops: ${c.colors.paletteStops.length ? c.colors.paletteStops.join(", ") : "(preset)"}`, value: "stops", description: "Comma-separated #hex or theme names; empty removes override" },

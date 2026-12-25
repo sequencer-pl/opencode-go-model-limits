@@ -663,6 +663,23 @@ test("multiplierColorSpec supports traffic, gradient and custom palettes", () =>
   assert.deepEqual(multiplierColorSpec(2.9, false, named), { kind: "color", value: "error" });
 });
 
+test("built-in pastel, muted and opencode palettes have presets", () => {
+  const pastel = baseConfig({ colors: { palette: "pastel" } }).colors;
+  assert.deepEqual(multiplierColorSpec(0, true, pastel), { kind: "color", value: "#93c5fd" });
+  assert.deepEqual(multiplierColorSpec(50, false, pastel), { kind: "color", value: "#fdba74" });
+
+  const muted = baseConfig({ colors: { palette: "muted" } }).colors;
+  assert.deepEqual(multiplierColorSpec(0, true, muted), { kind: "color", value: "#8b9daf" });
+  assert.deepEqual(multiplierColorSpec(50, false, muted), { kind: "color", value: "#b08a8a" });
+
+  const opencode = baseConfig({ colors: { palette: "opencode" } }).colors;
+  assert.deepEqual(multiplierColorSpec(0, true, opencode), { kind: "color", value: "#5b9cf6" });
+  assert.deepEqual(multiplierColorSpec(50, false, opencode), { kind: "color", value: "#e8663d" });
+  const mid = multiplierColorSpec(5, false, opencode);
+  assert.equal(mid.kind, "color");
+  assert.match(mid.value, /^#[0-9a-f]{6}$/);
+});
+
 test("finalizeViews and buildSections attach palette colorSpec", () => {
   const cfg = baseConfig({ baseline: "deepseek-v4.1-flash", colors: { palette: "ocean" } });
   const metrics = computeMetrics(models(), cfg);

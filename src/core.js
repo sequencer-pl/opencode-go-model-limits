@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyEdits, modify } from "jsonc-parser";
 
-export const PLUGIN_VERSION = "0.1.5";
+export const PLUGIN_VERSION = "0.1.6";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -17,12 +17,18 @@ export const VALID_COLUMNS = ["mult", "name", "limit", "price", "context"];
 export const VALID_SORTS = ["burn", "name", "limit", "config", "new", "changed"];
 export const VALID_NAME_TRUNCATE = ["smart", "middle", "end"];
 export const VALID_ICON_MODES = ["single", "multiple"];
-export const VALID_PALETTES = ["traffic", "ocean", "rainbow", "grayscale", "custom"];
+export const VALID_PALETTES = ["traffic", "ocean", "rainbow", "grayscale", "pastel", "muted", "opencode", "custom"];
 export const VALID_PALETTE_SCALES = ["log", "linear"];
 export const PALETTE_PRESETS = {
   ocean: ["#38bdf8", "#22d3ee", "#34d399", "#facc15", "#fb923c"],
   rainbow: ["#6366f1", "#3b82f6", "#22d3ee", "#22c55e", "#eab308", "#f97316", "#ef4444", "#d946ef"],
   grayscale: ["#6b7280", "#9ca3af", "#d1d5db", "#f3f4f6"],
+  pastel: ["#93c5fd", "#a5f3fc", "#bbf7d0", "#fde68a", "#fdba74"],
+  // Same subdued blue-grey → sage → sand → dusty rose palette that
+  // opencode-go-usage uses as its fallback theme.
+  muted: ["#8b9daf", "#9caf8b", "#c5b88d", "#b08a8a"],
+  // Blues for cheap models warming into oranges for expensive ones.
+  opencode: ["#5b9cf6", "#7dd3fc", "#fde2b8", "#fb923c", "#e8663d"],
 };
 export const ICON_KEYS = ["missing", "active", "new", "changed", "no-limit"];
 export const DEFAULT_ICON_PRIORITY = ["missing", "active", "new", "changed", "no-limit"];

@@ -134,7 +134,7 @@ comments and trailing commas is fine). Every key is optional; defaults are shown
     "bad": "error",
     "goodUpTo": 1.5,               // traffic palette thresholds for good/warning
     "warnUpTo": 5,
-    "palette": "traffic",          // traffic | ocean | rainbow | grayscale | custom
+    "palette": "traffic",          // traffic | ocean | rainbow | grayscale | pastel | muted | opencode | custom
     "paletteScale": "log",         // log | linear for gradient palettes
     "paletteMin": 0.5,             // multiplier mapped to the first gradient stop
     "paletteMax": 50,              // multiplier mapped to the last gradient stop
@@ -222,6 +222,9 @@ row. For an OpenCode-like hierarchy set e.g. `heading: "text"`, `name: "muted"`,
 | `ocean`     | Blue → cyan → green → yellow → orange gradient                       |
 | `rainbow`   | Blue → cyan → green → yellow → orange → red → magenta gradient       |
 | `grayscale` | Dim gray → bright gray gradient                                      |
+| `pastel`    | Soft blue → cyan → mint → butter → peach gradient                    |
+| `muted`     | Subdued blue-grey → sage → sand → dusty rose                         |
+| `opencode`  | Cool blues warming through cream into orange (OpenCode-style)        |
 | `custom`    | Your own `colors.paletteStops` list (at least two colors)            |
 
 Gradient palettes map the multiplier onto the stops with a logarithmic scale by default

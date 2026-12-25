@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const PLUGIN_VERSION = "0.1.1";
+export const PLUGIN_VERSION = "0.1.2";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -473,6 +473,10 @@ export function normalizeConfig(raw) {
         if (rawEntry.showEmpty !== undefined) {
           if (typeof rawEntry.showEmpty === "boolean") section.showEmpty = rawEntry.showEmpty;
           else warnings.push(`sections[${index}].showEmpty must be a boolean`);
+        }
+        if (rawEntry.expandable !== undefined) {
+          if (typeof rawEntry.expandable === "boolean") section.expandable = rawEntry.expandable;
+          else warnings.push(`sections[${index}].expandable must be a boolean`);
         }
         sections.push(section);
       });
@@ -1285,11 +1289,12 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
     const limit = section.limit;
     const truncated = typeof limit === "number" && merged.length > limit;
     const finalRows = truncated ? merged.slice(0, limit) : merged;
+    const hiddenRows = truncated ? merged.slice(limit) : [];
     const title = section.title || BUILTIN_TITLES[list] || list;
     const showEmpty = section.showEmpty === true;
 
     if (finalRows.length > 0 || showEmpty) {
-      const iconSlots = Math.max(1, ...finalRows.map((row) => (Array.isArray(row.icons) ? row.icons.length : 0)));
+      const iconSlots = Math.max(1, ...merged.map((row) => (Array.isArray(row.icons) ? row.icons.length : 0)));
       sections.push({
         key: `${index}:${list}`,
         index,
@@ -1297,8 +1302,10 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
         title,
         builtin: isBuiltin,
         collapsed: section.collapsed === true,
+        expandable: section.expandable !== false,
         rows: finalRows,
-        hiddenCount: truncated ? merged.length - limit : 0,
+        hiddenRows,
+        hiddenCount: hiddenRows.length,
         iconSlots,
       });
       totalRows += finalRows.length;

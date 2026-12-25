@@ -217,9 +217,16 @@ Sections render in the exact order of the `sections` array. Each section accepts
 | `title`     | Header text. Defaults to the built-in title or the list name.           |
 | `collapsed` | Start collapsed (default `false`). Collapse state is stored per TUI.    |
 | `limit`     | Show at most this many rows, with a `… +N more` footer.                 |
+| `expandable`| Make the `+N more` footer clickable to show/hide all remaining rows (default `true`). |
 | `sort`      | `burn`, `name`, `limit`, `config`, `new` or `changed`.                  |
 | `withinDays`| Override `history.changedWithinDays` for changed lists in this section. |
 | `showEmpty` | Keep the section visible when it has no rows (default `false`).         |
+
+When a section has a `limit`, the footer becomes `▸ +N more`. Clicking it expands all
+hidden rows in that section and the footer switches to `▾ show fewer`; clicking again
+returns to the configured limit. Expansion is per section and ephemeral: it survives
+plugin reloads but resets to `limit` when the TUI exits. Set `"expandable": false` to
+keep the old static `… +N more` footer.
 
 Default sort: `burn` for `all` and `featured`, `new` for `new`, `changed` for the
 `changed*` lists, `name` for `no-limit`, and `config` order for custom lists.

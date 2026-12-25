@@ -162,7 +162,7 @@ test("normalizeConfig validates values and reports warnings", () => {
     history: { retentionDays: 0, maxEntries: 0 },
     alerts: { toastOnLimitChange: "yes" },
     lists: { new: ["x"], bad: "nope", empty: [1, "glm-5.3"] },
-    sections: [{ list: "missing" }, { list: "all", sort: "bogus", limit: 0, collapsed: "yes" }],
+    sections: [{ list: "missing" }, { list: "all", sort: "bogus", limit: 0, collapsed: "yes", expandable: "yes" }],
   });
   assert.equal(config.plan, "go");
   assert.equal(config.refreshMinutes, 30);
@@ -196,6 +196,7 @@ test("normalizeConfig validates values and reports warnings", () => {
   assert.ok(warnings.some((w) => w.includes("icons.mode")));
   assert.ok(warnings.some((w) => w.includes("Unknown icon key")));
   assert.ok(warnings.some((w) => w.includes("icons.glyphs.active")));
+  assert.ok(warnings.some((w) => w.includes("expandable must be a boolean")));
 });
 
 test("name config supports v0.1.0 nameMaxChars alias and full options", () => {
@@ -416,8 +417,11 @@ test("buildSections builds ordered sections, built-ins, custom lists and markers
 
   const all = built.sections[5];
   assert.equal(all.collapsed, true);
+  assert.equal(all.expandable, true);
   assert.equal(all.rows.length, 3);
   assert.equal(all.hiddenCount, 4); // 7 chat models, 3 shown
+  assert.equal(all.hiddenRows.length, 4);
+  assert.equal(all.rows.length + all.hiddenRows.length, 7);
   assert.equal(built.counts.total, 7);
   assert.equal(built.counts.noLimit, 1);
   assert.equal(built.counts.new, 3);
@@ -545,6 +549,19 @@ test("row icons use single-mode priority, multiple mode and custom glyphs", () =
     ["active", "▶"],
     ["new", "★"],
   ]);
+});
+
+test("section expandable false keeps the old static truncation", () => {
+  const cfg = baseConfig({
+    sections: [{ list: "all", title: "All", limit: 3, expandable: false }],
+  });
+  const state = applyFetch({ state: initialState(), models: models(), config: cfg, now: NOW }).state;
+  const built = buildSections({ state, config: cfg, now: NOW });
+  const all = built.sections[0];
+  assert.equal(all.expandable, false);
+  assert.equal(all.rows.length, 3);
+  assert.equal(all.hiddenRows.length, 4);
+  assert.equal(all.hiddenCount, 4);
 });
 
 test("DEFAULT_CONFIG is stable for fresh installs", () => {

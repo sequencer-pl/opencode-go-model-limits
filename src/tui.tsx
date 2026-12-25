@@ -247,6 +247,8 @@ function Sidebar(props: {
   warnings: () => string[];
   store: () => UiStore;
   update: (mutation: (draft: UiStore) => void) => unknown;
+  expanded: () => Record<string, boolean>;
+  updateExpanded: (mutation: (draft: Record<string, boolean>) => void) => unknown;
 }) {
   const palette = () => makePalette(props.context.theme, props.config().colors);
   const iconGap = () => props.config().icons?.gap ?? " ";
@@ -285,6 +287,23 @@ function Sidebar(props: {
     props.update((draft) => {
       draft.collapsed = { ...(draft.collapsed ?? {}), [section.key]: next };
     });
+  };
+
+  const isSectionExpanded = (section: any) => {
+    if (!section.expandable || section.hiddenCount <= 0) return false;
+    return props.expanded()[section.key] === true;
+  };
+
+  const toggleExpanded = (section: any) => {
+    const next = !isSectionExpanded(section);
+    props.updateExpanded((draft) => {
+      draft[section.key] = next;
+    });
+  };
+
+  const displayRows = (section: any) => {
+    if (!isSectionExpanded(section)) return section.rows;
+    return [...section.rows, ...(section.hiddenRows ?? [])];
   };
 
   const statusLabel = () => {
@@ -351,16 +370,29 @@ function Sidebar(props: {
                   </text>
                 </box>
                 <Show when={!isSectionCollapsed(section)}>
-                  {section.rows.map((row) => renderRow(row, props.config().columns, palette(), section.iconSlots, iconOptions()))}
+                  {displayRows(section).map((row) => renderRow(row, props.config().columns, palette(), section.iconSlots, iconOptions()))}
                   <Show when={section.rows.length === 0}>
                     <text fg={palette().faint} wrapMode="none">
                       {"   (empty)"}
                     </text>
                   </Show>
                   <Show when={section.hiddenCount > 0}>
-                    <text fg={palette().faint} wrapMode="none">
-                      {`   … +${section.hiddenCount} more`}
-                    </text>
+                    <Show
+                      when={section.expandable}
+                      fallback={
+                        <text fg={palette().faint} wrapMode="none">
+                          {`   … +${section.hiddenCount} more`}
+                        </text>
+                      }
+                    >
+                      <box flexDirection="row" onMouseDown={() => toggleExpanded(section)}>
+                        <text fg={palette().detail} wrapMode="none">
+                          {isSectionExpanded(section)
+                            ? "   ▾ show fewer"
+                            : `   ▸ +${section.hiddenCount} more`}
+                        </text>
+                      </box>
+                    </Show>
                   </Show>
                 </Show>
               </box>
@@ -398,6 +430,17 @@ const setup = async (context: TuiV2Context) => {
         return value.collapsed ?? {};
       },
     };
+  };
+
+  // Expanded sections are ephemeral on purpose: they survive plugin reloads
+  // but reset to the configured row limit when the TUI exits.
+  const [expandedValue, updateExpanded] = context.storage.memory<Record<string, boolean>>(
+    "go-model-limits-expanded",
+    { initial: {} }
+  );
+  const expanded = (): Record<string, boolean> => {
+    const value: any = readStoreValue(expandedValue) ?? {};
+    return value;
   };
 
   let disposed = false;
@@ -575,6 +618,8 @@ const setup = async (context: TuiV2Context) => {
           warnings={warnings}
           store={store}
           update={update}
+          expanded={expanded}
+          updateExpanded={updateExpanded}
         />
       </Show>
     ),

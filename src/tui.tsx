@@ -14,6 +14,7 @@ import {
   formatDateTime,
   formatLimit,
   formatPriceValue,
+  isValidColorString,
   loadConfig,
   loadState,
   parseCommandInput,
@@ -632,7 +633,8 @@ function InsightsPanel(props: {
   };
 
   const footerKeys = () => {
-    const base = "1-4 / Tab switch tabs · t range · r refresh · f fullscreen · Esc close";
+    const base = "1-4 / Tab switch tabs · r refresh · f fullscreen · Esc close";
+    if (tab() === "changes") return `t range · ${base}`;
     if (tab() === "details") {
       if (selectedDetail()) return `Backspace / ← back · ${base}`;
       return `↑↓ / j k select · Enter details · ${base}`;
@@ -1181,6 +1183,7 @@ const setup = async (context: TuiV2Context) => {
     try {
       const loaded = setConfigValue(resolveConfigPath(), keyPath, value);
       reloadConfigSignals(loaded);
+      scheduleNext();
       showToast(`${label} saved`, "success");
       return true;
     } catch (err: any) {
@@ -1193,6 +1196,7 @@ const setup = async (context: TuiV2Context) => {
     try {
       const loaded = deleteConfigValue(resolveConfigPath(), keyPath);
       reloadConfigSignals(loaded);
+      scheduleNext();
       showToast(`${label} cleared`, "success");
       return true;
     } catch (err: any) {
@@ -1261,6 +1265,7 @@ const setup = async (context: TuiV2Context) => {
     current?: string;
     placeholder?: string;
     allowEmpty?: boolean;
+    preserveWhitespace?: boolean;
     validate?: (value: string) => boolean | string;
     error?: string;
   }) => {
@@ -1274,7 +1279,7 @@ const setup = async (context: TuiV2Context) => {
         value: opts.current ?? "",
       });
       if (raw === undefined) return undefined;
-      const text = raw.trim();
+      const text = opts.preserveWhitespace ? raw : raw.trim();
       if (text === "" && !opts.allowEmpty) {
         showToast("A value is required", "warning");
         continue;
@@ -1579,6 +1584,7 @@ const setup = async (context: TuiV2Context) => {
           description: "Separator after each icon (empty allowed; max 4 characters)",
           current: c.icons.gap,
           allowEmpty: true,
+          preserveWhitespace: true,
           validate: (text) => (Array.from(text).length <= 4 ? true : "Gap must be at most 4 characters"),
         });
         if (v !== undefined) saveConfigPath(["icons", "gap"], v, "Icon gap");
@@ -1626,12 +1632,16 @@ const setup = async (context: TuiV2Context) => {
       } else if (choice === "stops") {
         const v = await promptText({
           title: "Custom palette stops",
-          description: "Comma separated colors (#rrggbb or theme names), at least 2; empty removes the override",
+          description: "Comma separated colors (#rgb/#rrggbb or theme names), at least 2; empty removes the override",
           current: c.colors.paletteStops.join(", "),
           allowEmpty: true,
           validate: (text) => {
             const list = text.split(",").map((part) => part.trim()).filter(Boolean);
-            return list.length >= 2 ? true : "Provide at least two colors separated by commas";
+            if (list.length < 2) return "Provide at least two colors separated by commas";
+            const invalid = list.find((color) => !isValidColorString(color));
+            return invalid
+              ? `Invalid color "${invalid}": use #rgb/#rrggbb or a theme name (text, muted, faint, accent, success, warning, error, good, bad)`
+              : true;
           },
         });
         if (v === undefined) continue;
@@ -1658,7 +1668,15 @@ const setup = async (context: TuiV2Context) => {
             ],
           });
           if (!role || role === "__back") break;
-          const v = await promptText({ title: `Color for ${role}`, current: config().colors[role], description: "Theme color name (text, muted, accent, success, warning, error, faint...) or #rrggbb" });
+          const v = await promptText({
+            title: `Color for ${role}`,
+            current: config().colors[role],
+            description: "Theme color name (text, muted, faint, accent, success, warning, error, good, bad) or #rgb/#rrggbb",
+            validate: (text) =>
+              isValidColorString(text)
+                ? true
+                : `Invalid color "${text}": use #rgb/#rrggbb or a theme color name`,
+          });
           if (v !== undefined) saveConfigPath(["colors", role], v, `Color ${role}`);
         }
       }
@@ -1746,11 +1764,27 @@ const setup = async (context: TuiV2Context) => {
           if (key === name) nextLists[v] = value as string[];
           else nextLists[key] = value as string[];
         }
-        if (saveConfigPath(["lists"], nextLists, "List rename")) name = v;
+        const currentSections = config().sections;
+        const hasSectionRefs = currentSections.some((section: any) => section.list === name);
+        const nextSections = currentSections.map((section: any) =>
+          section.list === name ? { ...section, list: v } : { ...section }
+        );
+        const wasFavorites = config().favoritesList === name;
+        if (saveConfigPath(["lists"], nextLists, "List rename")) {
+          name = v;
+          if (hasSectionRefs) saveConfigPath(["sections"], nextSections, "Section references");
+          if (wasFavorites) saveConfigPath(["favoritesList"], v, "Favorites list");
+        }
       } else if (choice === "delete") {
+        const currentSections = config().sections;
+        const affectedSections = currentSections.filter((section: any) => section.list === name);
+        const wasFavorites = config().favoritesList === name;
+        const extras: string[] = [];
+        if (affectedSections.length > 0) extras.push(`remove ${affectedSections.length} section(s) using it`);
+        if (wasFavorites && name !== "favorites") extras.push('reset the favorites list to "favorites"');
         const ok = await d.confirm({
           title: `Delete list "${name}"?`,
-          message: "Sections that reference this list will show a config warning until changed.",
+          message: extras.length > 0 ? `This will also ${extras.join(" and ")}.` : "This custom list will be removed.",
           label: { confirm: "Delete", cancel: "Cancel" },
         });
         if (!ok) continue;
@@ -1758,7 +1792,17 @@ const setup = async (context: TuiV2Context) => {
         for (const [key, value] of Object.entries(lists)) {
           if (key !== name) nextLists[key] = value as string[];
         }
-        saveConfigPath(["lists"], nextLists, "List delete");
+        if (saveConfigPath(["lists"], nextLists, "List delete")) {
+          if (affectedSections.length > 0) {
+            const remaining = currentSections
+              .filter((section: any) => section.list !== name)
+              .map((section: any) => ({ ...section }));
+            saveConfigPath(["sections"], remaining, "Section cleanup");
+          }
+          if (wasFavorites && name !== "favorites") {
+            removeConfigPath(["favoritesList"], "Favorites list");
+          }
+        }
         return;
       }
     }
@@ -1985,6 +2029,7 @@ const setup = async (context: TuiV2Context) => {
         if (!ok) continue;
         try {
           reloadConfigSignals(resetConfigFile(resolveConfigPath()));
+          scheduleNext();
           showToast("Config reset to defaults", "success");
         } catch (err: any) {
           showToast(`Reset failed: ${err?.message ?? String(err)}`, "error");

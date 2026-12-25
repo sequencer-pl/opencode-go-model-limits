@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyEdits, modify } from "jsonc-parser";
 
-export const PLUGIN_VERSION = "0.3.0";
+export const PLUGIN_VERSION = "0.3.1";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -219,8 +219,38 @@ export function parseJsonc(text) {
   }
 
   if (inString) throw new Error("Unterminated string in JSONC");
-  out = out.replace(/,(\s*[}\]])/g, "$1");
-  return JSON.parse(out);
+
+  // Remove trailing commas outside strings only; a comma followed by `}` or
+  // `]` inside a string literal is real content and must be preserved.
+  let cleaned = "";
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < out.length; i += 1) {
+    const ch = out[i];
+    if (inString) {
+      cleaned += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < out.length && /\s/.test(out[j])) j += 1;
+      if (out[j] === "}" || out[j] === "]") continue;
+    }
+    cleaned += ch;
+  }
+  return JSON.parse(cleaned);
 }
 
 // ---------------------------------------------------------------------------
@@ -237,6 +267,16 @@ export function resolveDataDir(env = process.env, home = os.homedir()) {
   if (env.OPENCODE_GO_MODELS_DATA_DIR) return env.OPENCODE_GO_MODELS_DATA_DIR;
   const base = env.XDG_DATA_HOME || path.join(home, ".local", "share");
   return path.join(base, "opencode", "go-models");
+}
+
+const COLOR_ROLE_NAMES = new Set(["text", "muted", "faint", "accent", "success", "warning", "error", "good", "bad"]);
+
+export function isValidColorString(value) {
+  if (typeof value !== "string") return false;
+  const text = value.trim();
+  if (!text) return false;
+  if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(text)) return true;
+  return COLOR_ROLE_NAMES.has(text.toLowerCase());
 }
 
 export function resolveStatePath(env = process.env, home = os.homedir()) {
@@ -438,8 +478,8 @@ export function normalizeConfig(raw) {
     }
     for (const key of ["heading", "name", "active", "detail", "faint", "good", "warning", "bad"]) {
       if (colors[key] !== undefined) {
-        if (typeof colors[key] === "string" && colors[key].trim()) config.colors[key] = colors[key].trim();
-        else warnings.push(`colors.${key} must be a color name or hex string, using default`);
+        if (isValidColorString(colors[key])) config.colors[key] = colors[key].trim();
+        else warnings.push(`colors.${key} must be a theme color name or #rgb/#rrggbb hex color, using default`);
       }
     }
     if (colors.palette !== undefined) {
@@ -479,8 +519,8 @@ export function normalizeConfig(raw) {
       } else {
         const stops = [];
         for (const stop of colors.paletteStops) {
-          if (typeof stop === "string" && stop.trim()) stops.push(stop.trim());
-          else warnings.push("colors.paletteStops entries must be non-empty strings");
+          if (isValidColorString(stop)) stops.push(stop.trim());
+          else warnings.push(`colors.paletteStops entry "${stop}" is not a #rgb/#rrggbb or theme color name`);
         }
         if (stops.length >= 2) config.colors.paletteStops = stops;
         else if (stops.length > 0) warnings.push("colors.paletteStops needs at least two colors, ignoring");
@@ -637,6 +677,11 @@ export function loadConfig(filePath = resolveConfigPath()) {
   try {
     const text = fs.readFileSync(filePath, "utf8");
     const raw = parseJsonc(text);
+    if (!isObject(raw)) {
+      const result = normalizeConfig({});
+      result.warnings.unshift(`Config ${filePath} root must be a JSON object, using defaults`);
+      return { ...result, path: filePath, exists: true };
+    }
     const result = normalizeConfig(raw);
     return { ...result, path: filePath, exists: true };
   } catch (error) {
@@ -1045,7 +1090,11 @@ export function formatLimit(value) {
 
 export function formatPriceValue(value) {
   if (value === null || value === undefined || !Number.isFinite(value)) return "?";
-  return `$${value.toFixed(value >= 1 ? 2 : 3).replace(/0+$/, "").replace(/\.$/, "")}`;
+  const abs = Math.abs(value);
+  const digits = abs >= 1 ? 2 : abs >= 0.1 ? 3 : abs >= 0.01 ? 4 : abs >= 0.001 ? 5 : 6;
+  let text = value.toFixed(digits).replace(/0+$/, "").replace(/\.$/, "");
+  if (text === "0" && value !== 0) text = Number(value.toPrecision(2)).toString();
+  return `$${text}`;
 }
 
 export function formatPrice(model) {
@@ -1092,6 +1141,12 @@ export function isNewModel(model, config, now = Date.now()) {
   if (!Number.isFinite(released)) return false;
   const age = toMs(now) - released;
   return age >= -DAY_MS && age <= withinDays * DAY_MS;
+}
+
+function releaseDateMs(value) {
+  if (typeof value !== "string" || !value) return -Infinity;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : -Infinity;
 }
 
 export function resolveActiveModelId(activeModel) {
@@ -1504,23 +1559,29 @@ function sortViews(views, sort, history, { nowMs, withinDays }) {
     list.sort((a, b) => (b.limit ?? -1) - (a.limit ?? -1) || a.name.localeCompare(b.name));
   } else if (sort === "new") {
     list.sort((a, b) => {
-      const da = a.releaseDate ? Date.parse(a.releaseDate) : -Infinity;
-      const db = b.releaseDate ? Date.parse(b.releaseDate) : -Infinity;
-      return db - da || a.name.localeCompare(b.name);
+      const da = releaseDateMs(a.releaseDate);
+      const db = releaseDateMs(b.releaseDate);
+      if (da === db) return a.name.localeCompare(b.name);
+      return da < db ? 1 : -1; // newest first; invalid/missing dates last
     });
   } else if (sort === "changed") {
     const latestMs = (view) => {
       const entry = latestChange(historyForModel(history, view.id), nowMs, withinDays, ["price", "limit"]);
       return entry ? Date.parse(entry.at) : -Infinity;
     };
-    list.sort((a, b) => latestMs(b) - latestMs(a) || a.name.localeCompare(b.name));
+    list.sort((a, b) => {
+      const ca = latestMs(a);
+      const cb = latestMs(b);
+      if (ca === cb) return a.name.localeCompare(b.name);
+      return ca < cb ? 1 : -1;
+    });
   } else if (sort === "config") {
     list.sort((a, b) => a._configIndex - b._configIndex);
   } else {
-    // burn: paid models first by burn ascending; free/unknown at the end.
+    // burn: ascending, free/no-limit (0.0x) first; unknown values last.
     list.sort((a, b) => {
-      const ka = a.noLimit || a.burn === null ? Infinity : a.burn;
-      const kb = b.noLimit || b.burn === null ? Infinity : b.burn;
+      const ka = a.noLimit ? 0 : a.burn === null ? Infinity : a.burn;
+      const kb = b.noLimit ? 0 : b.burn === null ? Infinity : b.burn;
       return ka - kb || a.name.localeCompare(b.name);
     });
   }
@@ -1705,6 +1766,7 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
   const sections = [];
   const warnings = [];
   const sectionList = Array.isArray(config.sections) ? config.sections : [];
+  const sectionKeyCounts = new Map();
   let totalRows = 0;
 
   sectionList.forEach((section, index) => {
@@ -1773,8 +1835,12 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
 
     if (finalRows.length > 0 || showEmpty) {
       const iconSlots = Math.max(1, ...merged.map((row) => (Array.isArray(row.icons) ? row.icons.length : 0)));
+      const baseKey = `${list}::${title}`;
+      const seen = sectionKeyCounts.get(baseKey) ?? 0;
+      sectionKeyCounts.set(baseKey, seen + 1);
+      const key = seen === 0 ? baseKey : `${baseKey}#${seen + 1}`;
       sections.push({
-        key: `${index}:${list}`,
+        key,
         index,
         list,
         title,
@@ -1901,9 +1967,10 @@ export function buildInsights({ state, config, activeModel = null, now = Date.no
   const newModels = visible
     .filter((v) => v.isNew)
     .sort((a, b) => {
-      const da = a.releaseDate ? Date.parse(a.releaseDate) : -Infinity;
-      const db = b.releaseDate ? Date.parse(b.releaseDate) : -Infinity;
-      return db - da || a.name.localeCompare(b.name);
+      const da = releaseDateMs(a.releaseDate);
+      const db = releaseDateMs(b.releaseDate);
+      if (da === db) return a.name.localeCompare(b.name);
+      return da < db ? 1 : -1;
     })
     .map((v) => ({
       id: v.id,
@@ -1944,8 +2011,8 @@ export function buildInsights({ state, config, activeModel = null, now = Date.no
     .sort((a, b) => a - b);
 
   const detailViews = [...visible].sort((a, b) => {
-    const ka = a.noLimit || a.burn === null ? Infinity : a.burn;
-    const kb = b.noLimit || b.burn === null ? Infinity : b.burn;
+    const ka = a.noLimit ? 0 : a.burn === null ? Infinity : a.burn;
+    const kb = b.noLimit ? 0 : b.burn === null ? Infinity : b.burn;
     return ka - kb || a.name.localeCompare(b.name);
   });
 

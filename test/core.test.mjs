@@ -14,6 +14,8 @@ import {
   formatMultiplier,
   formatLimit,
   formatPrice,
+  formatPriceValue,
+  isValidColorString,
   isNewModel,
   loadConfig,
   normalizeApiModels,
@@ -93,6 +95,7 @@ test("parseJsonc handles comments, URLs in strings and trailing commas", () => {
     // line comment
     "url": "https://example.com/a//b",
     "note": "a /* not a comment */ b",
+    "commas": "a,} and b,] and c, ]",
     /* block
        comment */
     "arr": [1, 2, 3,],
@@ -102,6 +105,7 @@ test("parseJsonc handles comments, URLs in strings and trailing commas", () => {
   assert.deepEqual(parsed, {
     url: "https://example.com/a//b",
     note: "a /* not a comment */ b",
+    commas: "a,} and b,] and c, ]",
     arr: [1, 2, 3],
     nested: { ok: true },
   });
@@ -1081,6 +1085,80 @@ test("peak icon replaces active marker at peak and respects activePeak modes", (
   peakRow = built.sections[0].rows.find((r) => r.id === "peak-model");
   // With activePeak off, normal priority still has peak after active: active wins in single mode.
   assert.deepEqual(peakRow.icons.map((i) => [i.key, i.glyph]), [["active", "●"]]);
+});
+
+test("burn sorting puts free models first and unknown prices last", () => {
+  const cfg = baseConfig({
+    baseline: "deepseek-v4.1-flash",
+    sections: [{ list: "all", title: "All" }],
+  });
+  const list = models();
+  const unknown = normalizeModel(rawModel({ id: "zz-unknown-price", input: 0.1, output: 0.2, limit: 50, extra: { cost: {} } }));
+  const state = applyFetch({ state: initialState(), models: [...list, unknown], config: cfg, now: NOW }).state;
+  const built = buildSections({ state, config: cfg, now: NOW });
+  const rows = built.sections[0].rows;
+  assert.equal(rows[0].id, "beam-contributor");
+  assert.equal(rows[0].multText, "0.0x");
+  assert.equal(rows[rows.length - 1].id, "zz-unknown-price");
+  assert.equal(rows[rows.length - 1].multText, "?");
+
+  const insights = buildInsights({ state, config: cfg, now: NOW });
+  assert.equal(insights.details[0].id, "beam-contributor");
+  assert.equal(insights.details[insights.details.length - 1].id, "zz-unknown-price");
+});
+
+test("section keys stay stable when sections are reordered", () => {
+  const firstCfg = baseConfig({
+    sections: [
+      { list: "new", title: "New" },
+      { list: "all", title: "All" },
+    ],
+  });
+  const secondCfg = baseConfig({
+    sections: [
+      { list: "all", title: "All" },
+      { list: "new", title: "New" },
+    ],
+  });
+  const state = applyFetch({ state: initialState(), models: models(), config: firstCfg, now: NOW }).state;
+  const first = buildSections({ state, config: firstCfg, now: NOW });
+  const second = buildSections({ state, config: secondCfg, now: NOW });
+  const keyByList = (built) => Object.fromEntries(built.sections.map((section) => [section.list, section.key]));
+  assert.deepEqual(keyByList(first), keyByList(second));
+  assert.equal(first.sections[0].key, "new::New");
+});
+
+test("small prices keep precision and invalid colors are rejected", () => {
+  assert.equal(formatPriceValue(0.0001), "$0.0001");
+  assert.equal(formatPriceValue(0.000001), "$0.000001");
+  assert.equal(formatPriceValue(0.003), "$0.003");
+  assert.equal(formatPriceValue(1.5), "$1.5");
+  assert.equal(isValidColorString("#abc"), true);
+  assert.equal(isValidColorString("#a1b2c3"), true);
+  assert.equal(isValidColorString("accent"), true);
+  assert.equal(isValidColorString("nope"), false);
+  assert.equal(isValidColorString("#abcd"), false);
+
+  const bad = normalizeConfig({
+    colors: { good: "nope", paletteStops: ["#fff", "notacolor"] },
+  });
+  assert.equal(bad.config.colors.good, "success");
+  assert.deepEqual(bad.config.colors.paletteStops, []);
+  assert.ok(bad.warnings.some((w) => w.includes("colors.good")));
+  assert.ok(bad.warnings.some((w) => w.includes("paletteStops entry")));
+});
+
+test("loadConfig warns when the root is not an object", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "go-models-root-"));
+  try {
+    const file = path.join(dir, "go-models.jsonc");
+    fs.writeFileSync(file, "[1, 2, 3]\n");
+    const loaded = loadConfig(file);
+    assert.equal(loaded.config.plan, "go");
+    assert.ok(loaded.warnings.some((w) => w.includes("root must be a JSON object")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("DEFAULT_CONFIG is stable for fresh installs", () => {

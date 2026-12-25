@@ -31,8 +31,21 @@ export type TuiV2Context = {
       select: <T>(options: {
         title: string;
         placeholder?: string;
+        current?: T;
         options: readonly { title: string; value: T; description?: string; footer?: string }[];
       }) => Promise<T | undefined>;
+      prompt: (options: {
+        title: string;
+        description?: string;
+        placeholder?: string;
+        value?: string;
+      }) => Promise<string | undefined>;
+      confirm: (options: {
+        title: string;
+        message: string;
+        label?: { confirm?: string; cancel?: string };
+      }) => Promise<boolean | undefined>;
+      alert: (options: { title: string; message: string }) => Promise<void>;
     };
   };
   storage: {

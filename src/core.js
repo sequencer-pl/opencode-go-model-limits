@@ -5,8 +5,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { applyEdits, modify } from "jsonc-parser";
 
-export const PLUGIN_VERSION = "0.1.4";
+export const PLUGIN_VERSION = "0.1.5";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -567,6 +568,60 @@ export function loadConfig(filePath = resolveConfigPath()) {
     result.warnings.unshift(`Cannot read config ${filePath}: ${error.message}`);
     return { ...result, path: filePath, exists: true };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Comment-preserving config edits used by the settings UI
+// ---------------------------------------------------------------------------
+
+const JSONC_EDIT_OPTIONS = {
+  formattingOptions: { insertSpaces: true, tabSize: 2, eol: "\n" },
+};
+
+function readEditableConfig(filePath) {
+  if (!fs.existsSync(filePath)) return "{}\n";
+  const text = fs.readFileSync(filePath, "utf8");
+  let parsed;
+  try {
+    parsed = parseJsonc(text);
+  } catch (error) {
+    throw new Error(`Config is not valid JSONC: ${error.message}`);
+  }
+  if (!isObject(parsed)) throw new Error("Config root must be a JSON object");
+  return text;
+}
+
+function writeConfigText(filePath, text) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, text, "utf8");
+}
+
+export function setConfigValue(filePath, keyPath, value) {
+  const text = readEditableConfig(filePath);
+  const edits = modify(text, keyPath, value, JSONC_EDIT_OPTIONS);
+  const next = applyEdits(text, edits);
+  writeConfigText(filePath, next);
+  return loadConfig(filePath);
+}
+
+export function deleteConfigValue(filePath, keyPath) {
+  const text = readEditableConfig(filePath);
+  const edits = modify(text, keyPath, undefined, JSONC_EDIT_OPTIONS);
+  const next = applyEdits(text, edits);
+  writeConfigText(filePath, next);
+  return loadConfig(filePath);
+}
+
+export function resetConfigFile(filePath = resolveConfigPath()) {
+  if (!fs.existsSync(filePath)) return loadConfig(filePath);
+  let text = readEditableConfig(filePath);
+  const parsed = parseJsonc(text);
+  for (const key of Object.keys(parsed)) {
+    const edits = modify(text, [key], undefined, JSONC_EDIT_OPTIONS);
+    text = applyEdits(text, edits);
+  }
+  writeConfigText(filePath, text);
+  return loadConfig(filePath);
 }
 
 // ---------------------------------------------------------------------------

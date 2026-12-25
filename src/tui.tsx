@@ -3,7 +3,9 @@ import type { RGBA } from "@opentui/core";
 import { Show, createMemo, createSignal } from "solid-js";
 import {
   buildSections,
+  BUILTIN_LISTS,
   clipText,
+  deleteConfigValue,
   fetchGoModels,
   applyFetch,
   formatChangeValue,
@@ -12,9 +14,19 @@ import {
   loadState,
   parseCommandInput,
   readStoreValue,
+  resetConfigFile,
   resolveConfigPath,
   resolveStatePath,
   saveState,
+  setConfigValue,
+  VALID_COLUMNS,
+  VALID_ICON_MODES,
+  ICON_KEYS,
+  VALID_NAME_TRUNCATE,
+  VALID_PALETTE_SCALES,
+  VALID_PALETTES,
+  VALID_PLANS,
+  VALID_SORTS,
 } from "./core.js";
 import type { TuiV2Context } from "./v2-types.js";
 
@@ -576,7 +588,7 @@ const setup = async (context: TuiV2Context) => {
     return parts.join(" · ");
   };
 
-  const USAGE = "/go-models [status | refresh | toggle | help]";
+  const USAGE = "/go-models [status | refresh | toggle | settings | help]";
 
   const showHelp = () => {
     const lines = [
@@ -584,10 +596,677 @@ const setup = async (context: TuiV2Context) => {
       "/go-models status — model counts, last refresh, config warnings",
       "/go-models refresh — reload config and fetch the catalog now",
       "/go-models toggle — show or hide the sidebar panel",
+      "/go-models settings — open the settings wizard",
       "/go-models help — this help",
       `Config: ${resolveConfigPath()}`,
     ];
     showToast(lines.join("\n"), "info", "Go Models help");
+  };
+
+  // -------------------------------------------------------------------------
+  // Settings wizard (native select/prompt/confirm dialogs, saves to JSONC)
+  // -------------------------------------------------------------------------
+
+  const GLYPH_KEYS = ["active", "new", "up", "down", "changed", "no-limit", "missing"];
+  const COLOR_ROLE_KEYS = ["heading", "name", "active", "detail", "faint", "good", "warning", "bad"];
+
+  const getDialog = () => context.ui.dialog;
+
+  const reloadConfigSignals = (loaded: any) => {
+    setConfig(loaded.config);
+    setWarnings(loaded.warnings);
+  };
+
+  const saveConfigPath = (keyPath: (string | number)[], value: any, label: string) => {
+    try {
+      const loaded = setConfigValue(resolveConfigPath(), keyPath, value);
+      reloadConfigSignals(loaded);
+      showToast(`${label} saved`, "success");
+      return true;
+    } catch (err: any) {
+      showToast(`Config save failed: ${err?.message ?? String(err)}`, "error");
+      return false;
+    }
+  };
+
+  const removeConfigPath = (keyPath: (string | number)[], label: string) => {
+    try {
+      const loaded = deleteConfigValue(resolveConfigPath(), keyPath);
+      reloadConfigSignals(loaded);
+      showToast(`${label} cleared`, "success");
+      return true;
+    } catch (err: any) {
+      showToast(`Config save failed: ${err?.message ?? String(err)}`, "error");
+      return false;
+    }
+  };
+
+  const chooseValue = async (title: string, options: { title: string; value: any; description?: string }[], current?: any) => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return undefined;
+    return d.select({ title, current, options });
+  };
+
+  const chooseBool = async (title: string, current: boolean, description?: string) => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return undefined;
+    return d.select<boolean>({
+      title,
+      current,
+      options: [
+        { title: `On${current ? " (current)" : ""}`, value: true, description: description ?? "Enabled" },
+        { title: `Off${!current ? " (current)" : ""}`, value: false, description: "Disabled" },
+      ],
+    });
+  };
+
+  const promptNumber = async (opts: {
+    title: string;
+    description?: string;
+    current?: number | null;
+    min: number;
+    max: number;
+    integer?: boolean;
+    allowEmpty?: boolean;
+    error?: string;
+  }) => {
+    const d = getDialog();
+    if (!d || typeof d.prompt !== "function") return undefined;
+    const placeholder = `${opts.min}–${opts.max}${opts.allowEmpty ? " (empty to clear)" : ""}`;
+    while (true) {
+      const raw = await d.prompt({
+        title: opts.title,
+        description: opts.description,
+        placeholder,
+        value: opts.current === undefined || opts.current === null ? "" : String(opts.current),
+      });
+      if (raw === undefined) return undefined;
+      const text = raw.trim();
+      if (text === "") {
+        if (opts.allowEmpty) return null;
+        showToast("A value is required", "warning");
+        continue;
+      }
+      const n = Number(text.replace(",", "."));
+      if (Number.isFinite(n) && n >= opts.min && n <= opts.max && (!opts.integer || Number.isInteger(n))) {
+        return n;
+      }
+      showToast(opts.error ?? `Enter ${opts.integer ? "an integer" : "a number"} between ${opts.min} and ${opts.max}`, "warning");
+    }
+  };
+
+  const promptText = async (opts: {
+    title: string;
+    description?: string;
+    current?: string;
+    placeholder?: string;
+    allowEmpty?: boolean;
+    validate?: (value: string) => boolean | string;
+    error?: string;
+  }) => {
+    const d = getDialog();
+    if (!d || typeof d.prompt !== "function") return undefined;
+    while (true) {
+      const raw = await d.prompt({
+        title: opts.title,
+        description: opts.description,
+        placeholder: opts.placeholder,
+        value: opts.current ?? "",
+      });
+      if (raw === undefined) return undefined;
+      const text = raw.trim();
+      if (text === "" && !opts.allowEmpty) {
+        showToast("A value is required", "warning");
+        continue;
+      }
+      if (opts.validate) {
+        const verdict = opts.validate(text);
+        if (verdict !== true) {
+          showToast(typeof verdict === "string" ? verdict : opts.error ?? "Invalid value", "warning");
+          continue;
+        }
+      }
+      return text;
+    }
+  };
+
+  const splitList = (text: string) =>
+    String(text ?? "")
+      .split(/[,\s]+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+
+  const menuPlan = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const c = config();
+      const choice = await d.select({
+        title: "Settings — Plan & limits",
+        options: [
+          { title: `Plan: ${c.plan}`, value: "plan", description: "Go plan used for the monthly allowance" },
+          { title: `Baseline: ${c.baseline}`, value: "baseline", description: "Model shown as 1.0x, or \"min\" for the cheapest paid model" },
+          { title: `Refresh interval: ${c.refreshMinutes} min`, value: "refresh", description: "How often the catalog is fetched (1–1440)" },
+          { title: `New window: ${c.new.withinDays} days`, value: "new", description: "release_date window for the New list" },
+          { title: `Output weight: ${c.outputWeight}`, value: "weight", description: "blended = input + outputWeight × output" },
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "plan") {
+        const v = await chooseValue("Plan", VALID_PLANS.map((value) => ({ title: value, value })), c.plan);
+        if (v) saveConfigPath(["plan"], v, "Plan");
+      } else if (choice === "baseline") {
+        const models = Object.values(state().models ?? {}).sort((a: any, b: any) =>
+          String(a.name ?? a.id).localeCompare(String(b.name ?? b.id))
+        );
+        const options: { title: string; value: string; description?: string }[] = [
+          { title: "min", value: "min", description: "Cheapest paid model in showTypes = 1.0x" },
+          ...models.map((m: any) => ({ title: m.id, value: m.id, description: m.name })),
+        ];
+        if (c.baseline !== "min" && !options.some((o) => o.value === c.baseline)) {
+          options.push({ title: c.baseline, value: c.baseline, description: "Current baseline (not in catalog)" });
+        }
+        const v = await chooseValue("Baseline model", options, c.baseline);
+        if (v) saveConfigPath(["baseline"], v, "Baseline");
+      } else if (choice === "refresh") {
+        const v = await promptNumber({ title: "Refresh interval (minutes)", current: c.refreshMinutes, min: 1, max: 1440, integer: true });
+        if (v !== undefined) saveConfigPath(["refreshMinutes"], v, "Refresh interval");
+      } else if (choice === "new") {
+        const v = await promptNumber({ title: "New models window (days)", current: c.new.withinDays, min: 0, max: 3650, integer: true });
+        if (v !== undefined) saveConfigPath(["new", "withinDays"], v, "New window");
+      } else if (choice === "weight") {
+        const v = await promptNumber({ title: "Output weight", description: "blended = input + outputWeight × output (0–100)", current: c.outputWeight, min: 0, max: 100 });
+        if (v !== undefined) saveConfigPath(["outputWeight"], v, "Output weight");
+      }
+    }
+  };
+
+  const menuDisplay = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const c = config();
+      const choice = await d.select({
+        title: "Settings — Display",
+        options: [
+          { title: `Name max chars: ${c.name.maxChars}`, value: "maxChars", description: "Maximum model name width (4–80)" },
+          { title: `Truncate mode: ${c.name.truncate}`, value: "truncate", description: "smart keeps trailing words; middle is balanced; end cuts the tail" },
+          { title: `Active bold: ${c.name.activeBold ? "on" : "off"}`, value: "bold", description: "Bold the selected model's name" },
+          { title: `Columns: ${c.columns.join(", ")}`, value: "columns", description: "Comma-separated: mult, name, limit, price, context" },
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "maxChars") {
+        const v = await promptNumber({ title: "Name max chars", current: c.name.maxChars, min: 4, max: 80, integer: true });
+        if (v !== undefined) saveConfigPath(["name", "maxChars"], v, "Name max chars");
+      } else if (choice === "truncate") {
+        const v = await chooseValue("Truncate mode", VALID_NAME_TRUNCATE.map((value) => ({ title: value, value })), c.name.truncate);
+        if (v) saveConfigPath(["name", "truncate"], v, "Truncate mode");
+      } else if (choice === "bold") {
+        const v = await chooseBool("Active model bold name", c.name.activeBold, "Render the selected model's name in bold");
+        if (v !== undefined) saveConfigPath(["name", "activeBold"], v, "Active bold");
+      } else if (choice === "columns") {
+        const v = await promptText({
+          title: "Columns",
+          description: `Comma or space separated. Allowed: ${VALID_COLUMNS.join(", ")}. "name" is always included.`,
+          current: c.columns.join(", "),
+          validate: (text) => {
+            const list = splitList(text);
+            if (list.length === 0) return "At least one column is required";
+            const bad = list.find((col) => !VALID_COLUMNS.includes(col));
+            return bad ? `Unknown column "${bad}"` : true;
+          },
+        });
+        if (v !== undefined) saveConfigPath(["columns"], splitList(v), "Columns");
+      }
+    }
+  };
+
+  const menuGlyphs = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const glyphs = config().icons.glyphs;
+      const choice = await d.select({
+        title: "Settings — Icon glyphs",
+        options: [
+          ...GLYPH_KEYS.map((key) => ({ title: `${key}: ${glyphs[key] ?? ""}`, value: key, description: "Prompt for a 1–4 character glyph" })),
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      const v = await promptText({
+        title: `Glyph for "${choice}"`,
+        current: glyphs[choice] ?? "",
+        validate: (text) => {
+          const chars = Array.from(text).length;
+          return chars >= 1 && chars <= 4 ? true : "Glyph must be 1–4 characters";
+        },
+      });
+      if (v !== undefined) saveConfigPath(["icons", "glyphs", choice], v, `Glyph ${choice}`);
+    }
+  };
+
+  const menuIcons = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const c = config();
+      const choice = await d.select({
+        title: "Settings — Icons",
+        options: [
+          { title: `Mode: ${c.icons.mode}`, value: "mode", description: "single shows one priority icon; multiple shows every applicable icon" },
+          { title: `Priority: ${c.icons.priority.join(" > ") || "(none)"}`, value: "priority", description: "Comma or space separated icon keys, highest priority first" },
+          { title: `Gap: ${JSON.stringify(c.icons.gap)}`, value: "gap", description: "Separator after/between icons (at most 4 characters)" },
+          { title: "Edit glyphs…", value: "glyphs", description: `${GLYPH_KEYS.length} icons` },
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "mode") {
+        const v = await chooseValue("Icon mode", VALID_ICON_MODES.map((value) => ({ title: value, value })), c.icons.mode);
+        if (v) saveConfigPath(["icons", "mode"], v, "Icon mode");
+      } else if (choice === "priority") {
+        const v = await promptText({
+          title: "Icon priority",
+          description: `Allowed keys: ${ICON_KEYS.join(", ")}. First matching key wins in single mode.`,
+          current: c.icons.priority.join(", "),
+          validate: (text) => {
+            const list = splitList(text);
+            if (list.length === 0) return "At least one icon key is required";
+            const bad = list.find((key) => !ICON_KEYS.includes(key));
+            return bad ? `Unknown icon key "${bad}"` : true;
+          },
+        });
+        if (v !== undefined) {
+          const list = [...new Set(splitList(v))];
+          saveConfigPath(["icons", "priority"], list, "Icon priority");
+        }
+      } else if (choice === "gap") {
+        const v = await promptText({
+          title: "Icon gap",
+          description: "Separator after each icon (empty allowed; max 4 characters)",
+          current: c.icons.gap,
+          allowEmpty: true,
+          validate: (text) => (Array.from(text).length <= 4 ? true : "Gap must be at most 4 characters"),
+        });
+        if (v !== undefined) saveConfigPath(["icons", "gap"], v, "Icon gap");
+      } else if (choice === "glyphs") {
+        await menuGlyphs();
+      }
+    }
+  };
+
+  const menuColors = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const c = config();
+      const choice = await d.select({
+        title: "Settings — Colors & palettes",
+        options: [
+          { title: `Palette: ${c.colors.palette}`, value: "palette", description: "traffic | ocean | rainbow | grayscale | custom" },
+          { title: `Palette scale: ${c.colors.paletteScale}`, value: "scale", description: "log or linear interpolation for gradient palettes" },
+          { title: `Palette range: ${c.colors.paletteMin}..${c.colors.paletteMax}`, value: "bounds", description: "Multiplier range mapped to the first/last gradient stop" },
+          { title: `Custom stops: ${c.colors.paletteStops.length ? c.colors.paletteStops.join(", ") : "(preset)"}`, value: "stops", description: "Comma-separated #hex or theme names; empty removes override" },
+          { title: `Traffic thresholds: good ≤ ${c.colors.goodUpTo}, warning ≤ ${c.colors.warnUpTo}`, value: "thresholds", description: "Used by the traffic palette" },
+          { title: "Role colors…", value: "roles", description: "heading, name, active, detail, faint, good, warning, bad" },
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "palette") {
+        const v = await chooseValue("Multiplier palette", VALID_PALETTES.map((value) => ({ title: value, value })), c.colors.palette);
+        if (v) saveConfigPath(["colors", "palette"], v, "Palette");
+      } else if (choice === "scale") {
+        const v = await chooseValue("Palette scale", VALID_PALETTE_SCALES.map((value) => ({ title: value, value })), c.colors.paletteScale);
+        if (v) saveConfigPath(["colors", "paletteScale"], v, "Palette scale");
+      } else if (choice === "bounds") {
+        const min = await promptNumber({ title: "Palette minimum multiplier", current: c.colors.paletteMin, min: 0.0001, max: 1000000, error: "Enter a positive multiplier" });
+        if (min === undefined) continue;
+        const max = await promptNumber({ title: "Palette maximum multiplier", current: c.colors.paletteMax, min: 0.0001, max: 1000000, error: "Enter a positive multiplier greater than the minimum" });
+        if (max === undefined) continue;
+        if (max <= min) {
+          showToast("Maximum must be greater than minimum", "warning");
+          continue;
+        }
+        saveConfigPath(["colors", "paletteMin"], min, "Palette minimum");
+        saveConfigPath(["colors", "paletteMax"], max, "Palette maximum");
+      } else if (choice === "stops") {
+        const v = await promptText({
+          title: "Custom palette stops",
+          description: "Comma separated colors (#rrggbb or theme names), at least 2; empty removes the override",
+          current: c.colors.paletteStops.join(", "),
+          allowEmpty: true,
+          validate: (text) => {
+            const list = text.split(",").map((part) => part.trim()).filter(Boolean);
+            return list.length >= 2 ? true : "Provide at least two colors separated by commas";
+          },
+        });
+        if (v === undefined) continue;
+        if (v === "") removeConfigPath(["colors", "paletteStops"], "Custom stops");
+        else saveConfigPath(["colors", "paletteStops"], v.split(",").map((part) => part.trim()).filter(Boolean), "Custom stops");
+      } else if (choice === "thresholds") {
+        const good = await promptNumber({ title: "Good up to multiplier", current: c.colors.goodUpTo, min: 0, max: 1000000 });
+        if (good === undefined) continue;
+        const warn = await promptNumber({ title: "Warning up to multiplier", current: c.colors.warnUpTo, min: 0, max: 1000000 });
+        if (warn === undefined) continue;
+        if (warn < good) {
+          showToast("Warning threshold must be at least the good threshold", "warning");
+          continue;
+        }
+        saveConfigPath(["colors", "goodUpTo"], good, "Good threshold");
+        saveConfigPath(["colors", "warnUpTo"], warn, "Warning threshold");
+      } else if (choice === "roles") {
+        while (true) {
+          const role = await d.select({
+            title: "Settings — Role colors",
+            options: [
+              ...COLOR_ROLE_KEYS.map((key) => ({ title: `${key}: ${config().colors[key]}`, value: key, description: "Theme role name or #rrggbb" })),
+              { title: "← Back", value: "__back" },
+            ],
+          });
+          if (!role || role === "__back") break;
+          const v = await promptText({ title: `Color for ${role}`, current: config().colors[role], description: "Theme color name (text, muted, accent, success, warning, error, faint...) or #rrggbb" });
+          if (v !== undefined) saveConfigPath(["colors", role], v, `Color ${role}`);
+        }
+      }
+    }
+  };
+
+  const menuHistory = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const c = config();
+      const choice = await d.select({
+        title: "Settings — History & alerts",
+        options: [
+          { title: `Changed window: ${c.history.changedWithinDays} days`, value: "changed", description: "Window for changed-* lists and row markers" },
+          { title: `Retention: ${c.history.retentionDays} days`, value: "retention", description: "Drop history entries older than this" },
+          { title: `Max entries: ${c.history.maxEntries}`, value: "maxEntries", description: "Maximum history entries kept" },
+          { title: `Toast on limit change: ${c.alerts.toastOnLimitChange ? "on" : "off"}`, value: "limitAlert", description: "Show a toast when a monthly allowance changes" },
+          { title: `Toast on price change: ${c.alerts.toastOnPriceChange ? "on" : "off"}`, value: "priceAlert", description: "Show a toast when a price changes" },
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "changed") {
+        const v = await promptNumber({ title: "Changed window (days)", current: c.history.changedWithinDays, min: 0, max: 3650, integer: true });
+        if (v !== undefined) saveConfigPath(["history", "changedWithinDays"], v, "Changed window");
+      } else if (choice === "retention") {
+        const v = await promptNumber({ title: "History retention (days)", current: c.history.retentionDays, min: 1, max: 3650, integer: true });
+        if (v !== undefined) saveConfigPath(["history", "retentionDays"], v, "Retention");
+      } else if (choice === "maxEntries") {
+        const v = await promptNumber({ title: "Max history entries", current: c.history.maxEntries, min: 1, max: 100000, integer: true });
+        if (v !== undefined) saveConfigPath(["history", "maxEntries"], v, "Max entries");
+      } else if (choice === "limitAlert") {
+        const v = await chooseBool("Toast on limit change", c.alerts.toastOnLimitChange, "Notify when a monthly allowance changes");
+        if (v !== undefined) saveConfigPath(["alerts", "toastOnLimitChange"], v, "Limit change toast");
+      } else if (choice === "priceAlert") {
+        const v = await chooseBool("Toast on price change", c.alerts.toastOnPriceChange, "Notify when a model price changes");
+        if (v !== undefined) saveConfigPath(["alerts", "toastOnPriceChange"], v, "Price change toast");
+      }
+    }
+  };
+
+  const openCustomListEditor = async (initialName: string) => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    let name = initialName;
+    while (true) {
+      const lists = config().lists;
+      if (!Object.prototype.hasOwnProperty.call(lists, name)) return;
+      const ids = lists[name];
+      const choice = await d.select({
+        title: `Custom list: ${name}`,
+        options: [
+          { title: `Models: ${ids.length}`, value: "models", description: ids.join(", ") || "(empty)" },
+          { title: "Rename list", value: "rename", description: "Change the list name" },
+          { title: "Delete list", value: "delete", description: "Remove this custom list" },
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "models") {
+        const v = await promptText({
+          title: `Models in "${name}"`,
+          description: "Comma or space separated OpenCode Go model ids (empty allowed)",
+          current: ids.join(", "),
+          allowEmpty: true,
+        });
+        if (v !== undefined) saveConfigPath(["lists", name], splitList(v), "List models");
+      } else if (choice === "rename") {
+        const v = await promptText({
+          title: "New list name",
+          current: name,
+          validate: (text) => {
+            if (BUILTIN_LISTS.includes(text)) return `"${text}" is a built-in list name`;
+            if (text !== name && Object.prototype.hasOwnProperty.call(lists, text)) return `List "${text}" already exists`;
+            return true;
+          },
+        });
+        if (v === undefined || v === name) continue;
+        const nextLists: Record<string, string[]> = {};
+        for (const [key, value] of Object.entries(lists)) {
+          if (key === name) nextLists[v] = value as string[];
+          else nextLists[key] = value as string[];
+        }
+        if (saveConfigPath(["lists"], nextLists, "List rename")) name = v;
+      } else if (choice === "delete") {
+        const ok = await d.confirm({
+          title: `Delete list "${name}"?`,
+          message: "Sections that reference this list will show a config warning until changed.",
+          label: { confirm: "Delete", cancel: "Cancel" },
+        });
+        if (!ok) continue;
+        const nextLists: Record<string, string[]> = {};
+        for (const [key, value] of Object.entries(lists)) {
+          if (key !== name) nextLists[key] = value as string[];
+        }
+        saveConfigPath(["lists"], nextLists, "List delete");
+        return;
+      }
+    }
+  };
+
+  const menuLists = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const lists = config().lists;
+      const names = Object.keys(lists);
+      const choice = await d.select({
+        title: "Settings — Custom lists",
+        options: [
+          ...names.map((name) => ({ title: `${name} (${lists[name].length})`, value: `edit:${name}`, description: "Edit models, rename or delete" })),
+          { title: "+ New list", value: "__new", description: "Create a new custom model list" },
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "__new") {
+        const name = await promptText({
+          title: "New list name",
+          validate: (text) => {
+            if (BUILTIN_LISTS.includes(text)) return `"${text}" is a built-in list name`;
+            if (Object.prototype.hasOwnProperty.call(lists, text)) return `List "${text}" already exists`;
+            return true;
+          },
+        });
+        if (name === undefined) continue;
+        const models = await promptText({
+          title: `Models in "${name}"`,
+          description: "Comma or space separated OpenCode Go model ids (empty allowed)",
+          allowEmpty: true,
+        });
+        if (models === undefined) continue;
+        saveConfigPath(["lists"], { ...lists, [name]: splitList(models) }, "New list");
+        await openCustomListEditor(name);
+      } else {
+        await openCustomListEditor(choice.slice("edit:".length));
+      }
+    }
+  };
+
+  const openSectionEditor = async (index: number) => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const sections = config().sections;
+      const s = sections[index];
+      if (!s) return;
+      const choice = await d.select({
+        title: `Section: ${s.title}`,
+        options: [
+          { title: `Title: ${s.title}`, value: "title", description: "Header text in the sidebar" },
+          { title: `List: ${s.list}`, value: "list", description: "Built-in or custom list shown by this section" },
+          { title: `Collapsed: ${s.collapsed === true ? "yes" : "no"}`, value: "collapsed", description: "Start folded on next TUI start" },
+          { title: `Expandable: ${s.expandable === false ? "no" : "yes"}`, value: "expandable", description: "Allow clicking +N more to expand" },
+          { title: `Row limit: ${s.limit ?? "none"}`, value: "limit", description: "Initial rows shown; empty means no limit" },
+          { title: `Sort: ${s.sort ?? "default"}`, value: "sort", description: "default uses the list's natural order" },
+          { title: `Changed within: ${s.withinDays ?? "global"}${s.withinDays !== undefined ? " days" : ""}`, value: "within", description: "Override the changed window for this section" },
+          { title: `Show empty: ${s.showEmpty === true ? "yes" : "no"}`, value: "showEmpty", description: "Keep the section visible with no rows" },
+          { title: "Move up", value: "up", description: "Move this section earlier" },
+          { title: "Move down", value: "down", description: "Move this section later" },
+          { title: "Delete section", value: "delete", description: "Remove this section" },
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "title") {
+        const v = await promptText({ title: "Section title", current: s.title, allowEmpty: false });
+        if (v !== undefined) saveConfigPath(["sections", index, "title"], v, "Section title");
+      } else if (choice === "list") {
+        const listOptions = [...BUILTIN_LISTS, ...Object.keys(config().lists)].filter(
+          (value, idx, arr) => arr.indexOf(value) === idx
+        );
+        const options = listOptions.map((value) => ({ title: value, value }));
+        if (!listOptions.includes(s.list)) options.push({ title: s.list, value: s.list, description: "Current (missing list)" });
+        const v = await chooseValue("Section list", options, s.list);
+        if (v) saveConfigPath(["sections", index, "list"], v, "Section list");
+      } else if (choice === "collapsed") {
+        const v = await chooseBool("Start collapsed", s.collapsed === true);
+        if (v !== undefined) saveConfigPath(["sections", index, "collapsed"], v, "Collapsed");
+      } else if (choice === "expandable") {
+        const v = await chooseBool("Clickable +N more", s.expandable !== false, "Allow expanding hidden rows by clicking");
+        if (v !== undefined) saveConfigPath(["sections", index, "expandable"], v, "Expandable");
+      } else if (choice === "limit") {
+        const v = await promptNumber({ title: "Row limit", description: "Empty removes the limit", current: s.limit ?? null, min: 1, max: 10000, integer: true, allowEmpty: true });
+        if (v === undefined) continue;
+        if (v === null) removeConfigPath(["sections", index, "limit"], "Row limit");
+        else saveConfigPath(["sections", index, "limit"], v, "Row limit");
+      } else if (choice === "sort") {
+        const options = [{ title: "default", value: "" }, ...VALID_SORTS.map((value) => ({ title: value, value }))];
+        const current = s.sort ?? "";
+        const v = await d.select({ title: "Section sort", current, options });
+        if (v === undefined) continue;
+        if (v === "") removeConfigPath(["sections", index, "sort"], "Sort");
+        else saveConfigPath(["sections", index, "sort"], v, "Sort");
+      } else if (choice === "within") {
+        const v = await promptNumber({ title: "Changed window override (days)", description: "Empty uses history.changedWithinDays", current: s.withinDays ?? null, min: 0, max: 3650, integer: true, allowEmpty: true });
+        if (v === undefined) continue;
+        if (v === null) removeConfigPath(["sections", index, "withinDays"], "Changed window override");
+        else saveConfigPath(["sections", index, "withinDays"], v, "Changed window override");
+      } else if (choice === "showEmpty") {
+        const v = await chooseBool("Show empty section", s.showEmpty === true);
+        if (v !== undefined) saveConfigPath(["sections", index, "showEmpty"], v, "Show empty");
+      } else if (choice === "up" || choice === "down") {
+        const target = choice === "up" ? index - 1 : index + 1;
+        if (target < 0 || target >= sections.length) {
+          showToast(choice === "up" ? "Already first" : "Already last", "info");
+          continue;
+        }
+        const next = sections.map((item: any) => ({ ...item }));
+        const tmp = next[index];
+        next[index] = next[target];
+        next[target] = tmp;
+        if (saveConfigPath(["sections"], next, "Section order")) return;
+      } else if (choice === "delete") {
+        const ok = await d.confirm({
+          title: `Delete section "${s.title}"?`,
+          message: "This removes the section from your config; the underlying list is not deleted.",
+          label: { confirm: "Delete", cancel: "Cancel" },
+        });
+        if (!ok) continue;
+        const next = sections.filter((_: any, idx: number) => idx !== index).map((item: any) => ({ ...item }));
+        saveConfigPath(["sections"], next, "Section delete");
+        return;
+      }
+    }
+  };
+
+  const menuSections = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") return;
+    while (true) {
+      const c = config();
+      const choice = await d.select({
+        title: "Settings — Lists & sections",
+        options: [
+          { title: `Custom lists (${Object.keys(c.lists).length})`, value: "__lists", description: "Create, edit, rename or delete custom model lists" },
+          ...c.sections.map((s: any, index: number) => ({
+            title: `${index + 1}. ${s.title}`,
+            value: `section:${index}`,
+            description: `list ${s.list}${s.limit ? ` · limit ${s.limit}` : ""}${s.collapsed ? " · collapsed" : ""}`,
+          })),
+          { title: "← Back", value: "__back" },
+        ],
+      });
+      if (!choice || choice === "__back") return;
+      if (choice === "__lists") await menuLists();
+      else if (String(choice).startsWith("section:")) await openSectionEditor(Number(String(choice).slice("section:".length)));
+    }
+  };
+
+  const openSettings = async () => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") {
+      showToast("Settings dialogs are not available in this host", "warning");
+      return;
+    }
+    while (true) {
+      const c = config();
+      const choice = await d.select({
+        title: "Go Models — Settings",
+        options: [
+          { title: "Plan & limits", value: "plan", description: `plan ${c.plan} · baseline ${c.baseline} · refresh ${c.refreshMinutes}m` },
+          { title: "Display", value: "display", description: `names ≤${c.name.maxChars} · ${c.name.truncate} · active bold ${c.name.activeBold ? "on" : "off"}` },
+          { title: "Icons", value: "icons", description: `${c.icons.mode} · priority ${c.icons.priority.join(" > ") || "(none)"}` },
+          { title: "Colors & palettes", value: "colors", description: `${c.colors.palette} palette · ${c.colors.paletteScale} scale` },
+          { title: "History & alerts", value: "history", description: `changes ${c.history.changedWithinDays}d · keep ${c.history.retentionDays}d` },
+          { title: "Lists & sections", value: "sections", description: `${c.sections.length} sections · ${Object.keys(c.lists).length} custom lists` },
+          { title: "Reset to defaults", value: "reset", description: "Remove all overrides from the config file (comments are kept)" },
+          { title: "Show config path", value: "path", description: resolveConfigPath() },
+          { title: "← Close", value: "__close" },
+        ],
+      });
+      if (!choice || choice === "__close") return;
+      if (choice === "plan") await menuPlan();
+      else if (choice === "display") await menuDisplay();
+      else if (choice === "icons") await menuIcons();
+      else if (choice === "colors") await menuColors();
+      else if (choice === "history") await menuHistory();
+      else if (choice === "sections") await menuSections();
+      else if (choice === "reset") {
+        const ok = await d.confirm({
+          title: "Reset Go Models config?",
+          message: "Remove every override from go-models.jsonc and return to built-in defaults. Comments stay in the file.",
+          label: { confirm: "Reset", cancel: "Cancel" },
+        });
+        if (!ok) continue;
+        try {
+          reloadConfigSignals(resetConfigFile(resolveConfigPath()));
+          showToast("Config reset to defaults", "success");
+        } catch (err: any) {
+          showToast(`Reset failed: ${err?.message ?? String(err)}`, "error");
+        }
+      } else if (choice === "path") {
+        showToast(resolveConfigPath(), "info", "Go Models config path");
+      }
+    }
   };
 
   const openMenu = async () => {
@@ -611,6 +1290,11 @@ const setup = async (context: TuiV2Context) => {
           description: store().visible !== false ? "Hide the sidebar panel" : "Show the sidebar panel",
         },
         {
+          title: "Settings…",
+          value: "settings",
+          description: "Edit plan, display, icons, colors, history, lists and sections",
+        },
+        {
           title: "Status",
           value: "status",
           description: "Model counts, last refresh time and config warnings",
@@ -624,6 +1308,7 @@ const setup = async (context: TuiV2Context) => {
     });
     if (choice === "refresh") await manualRefresh();
     else if (choice === "toggle") toggleVisible();
+    else if (choice === "settings") await openSettings();
     else if (choice === "status") showToast(statusMessage(), "info");
     else if (choice === "help") showHelp();
   };
@@ -640,6 +1325,10 @@ const setup = async (context: TuiV2Context) => {
     }
     if (arg === "toggle") {
       toggleVisible();
+      return;
+    }
+    if (arg === "settings" || arg === "config") {
+      await openSettings();
       return;
     }
     if (arg === "status") {
@@ -659,7 +1348,7 @@ const setup = async (context: TuiV2Context) => {
       {
         id: "go-model-limits.command",
         title: "Go Models",
-        description: "Open menu; arguments: status | refresh | toggle | help",
+        description: "Open menu; arguments: status | refresh | toggle | settings | help",
         group: "Go Models",
         slash: { name: "go-models", arguments: true as const },
         run: runSlash,
@@ -680,6 +1369,15 @@ const setup = async (context: TuiV2Context) => {
         palette: true as const,
         run: () => {
           toggleVisible();
+        },
+      },
+      {
+        id: "go-model-limits.settings",
+        title: "Go Models: Settings",
+        group: "Go Models",
+        palette: true as const,
+        run: async () => {
+          await openSettings();
         },
       },
     ],

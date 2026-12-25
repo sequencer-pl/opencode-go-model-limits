@@ -323,16 +323,44 @@ limit or price changes, the plugin shows a toast (configurable under `alerts`).
 ## Commands
 
 - `/go-models` (no arguments) — opens an action menu: Refresh now, Toggle sidebar
-  panel, Status, Help / usage.
+  panel, Settings, Status, Help / usage.
 - `/go-models status` — summary toast: model counts, last refresh, config warnings.
 - `/go-models refresh` (alias `reload`) — reload config and fetch immediately.
 - `/go-models toggle` — show or hide the sidebar panel.
+- `/go-models settings` (alias `config`) — open the settings wizard.
 - `/go-models help` (aliases `?`, `-h`, `--help`) — list commands and the config path.
 - An unknown argument shows the usage line in a warning toast.
-- Command palette: **Go Models: Refresh**, **Go Models: Toggle sidebar panel**.
+- Command palette: **Go Models: Refresh**, **Go Models: Toggle sidebar panel**,
+  **Go Models: Settings**.
 
 The panel header toggles the whole panel; each section header toggles that section.
 Section collapse state and panel visibility persist in OpenCode's plugin storage.
+
+## Settings wizard
+
+`/go-models settings` opens a menu-driven settings editor built on OpenCode's native
+select/prompt/confirm dialogs. Changes are written immediately to
+`~/.config/opencode/go-models.jsonc` through `jsonc-parser`, so comments and formatting
+are preserved, and the sidebar updates live without a restart.
+
+Categories:
+
+- **Plan & limits** — plan, baseline (searchable list of catalog models or `min`),
+  refresh interval, new-model window, output weight.
+- **Display** — name max chars, truncation mode, active bold, columns.
+- **Icons** — single/multiple mode, priority order, gap, individual glyphs.
+- **Colors & palettes** — palette preset, scale, range, custom stops, traffic
+  thresholds, role colors.
+- **History & alerts** — changed window, retention, max entries, toast toggles.
+- **Lists & sections** — create/edit/rename/delete custom lists; edit section title,
+  list source, collapsed, expandable, row limit, sort, changed-window override,
+  show-empty; move sections up/down or delete them.
+- **Reset to defaults** — removes all overrides while keeping comments.
+- **Show config path** — toast with the active config file location.
+
+Prompts validate ranges and show a warning toast for invalid input; Esc cancels the
+current dialog. Optional fields (row limit, sort, changed-window override, custom stops)
+use empty input to clear the override.
 
 ## Data and privacy
 

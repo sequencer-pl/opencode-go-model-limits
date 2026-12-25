@@ -1,15 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   applyFetch,
   buildSections,
   computeMetrics,
   defaultState,
+  deleteConfigValue,
   finalizeViews,
   formatMultiplier,
   formatLimit,
   formatPrice,
   isNewModel,
+  loadConfig,
   normalizeApiModels,
   normalizeConfig,
   normalizeModel,
@@ -17,8 +22,10 @@ import {
   parseCommandInput,
   parseState,
   pruneHistory,
+  resetConfigFile,
   resolveConfigPath,
   resolveDataDir,
+  setConfigValue,
   multiplierColorSpec,
   truncateModelName,
   DEFAULT_CONFIG,
@@ -674,6 +681,59 @@ test("finalizeViews and buildSections attach palette colorSpec", () => {
   assert.equal(noLimit.rows[0].colorSpec.value, "#38bdf8");
   const newSection = built.sections.find((s) => s.list === "new");
   assert.ok(newSection.rows.every((r) => r.colorSpec && r.colorSpec.kind === "color"));
+});
+
+test("config edits preserve comments and reset removes overrides", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "go-models-config-"));
+  try {
+    const file = path.join(dir, "go-models.jsonc");
+    fs.writeFileSync(
+      file,
+      `// my personal config\n{\n  // palette choice\n  "plan": "go",\n  "colors": {\n    "palette": "ocean",\n  },\n  "sections": [\n    { "list": "all", "title": "All" },\n    { "list": "new", "title": "New" },\n  ],\n}\n`
+    );
+
+    let loaded = setConfigValue(file, ["colors", "palette"], "rainbow");
+    assert.equal(loaded.warnings.length, 0);
+    assert.equal(loaded.config.colors.palette, "rainbow");
+    let text = fs.readFileSync(file, "utf8");
+    assert.ok(text.includes("// my personal config"));
+    assert.ok(text.includes("// palette choice"));
+    assert.ok(text.includes('"rainbow"'));
+
+    loaded = setConfigValue(file, ["lists", "ulubione"], ["glm-5.3", "deepseek-v4.1-flash"]);
+    assert.deepEqual(loaded.config.lists, { ulubione: ["glm-5.3", "deepseek-v4.1-flash"] });
+    assert.deepEqual(loadConfig(file).config.lists.ulubione, ["glm-5.3", "deepseek-v4.1-flash"]);
+
+    loaded = setConfigValue(file, ["sections", 0, "title"], "Moje modele");
+    assert.equal(loaded.config.sections[0].title, "Moje modele");
+
+    loaded = deleteConfigValue(file, ["sections", 0]);
+    assert.equal(loaded.config.sections.length, 1);
+    text = fs.readFileSync(file, "utf8");
+    assert.ok(text.includes("// my personal config"));
+
+    // Missing config file is created on demand.
+    const fresh = path.join(dir, "fresh", "go-models.jsonc");
+    loaded = setConfigValue(fresh, ["plan"], "go-plus");
+    assert.equal(loaded.config.plan, "go-plus");
+    assert.equal(loadConfig(fresh).config.plan, "go-plus");
+
+    // Invalid JSONC is rejected without clobbering the file.
+    const broken = path.join(dir, "broken.jsonc");
+    fs.writeFileSync(broken, "{ nope");
+    assert.throws(() => setConfigValue(broken, ["plan"], "go"), /not valid JSONC/);
+    assert.equal(fs.readFileSync(broken, "utf8"), "{ nope");
+
+    // Reset removes all overrides but keeps comments.
+    const reset = resetConfigFile(file);
+    assert.equal(reset.config.colors.palette, "traffic");
+    assert.deepEqual(reset.config.lists, {});
+    text = fs.readFileSync(file, "utf8");
+    assert.ok(text.includes("// my personal config"));
+    assert.equal(parseJsonc(text).plan, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("DEFAULT_CONFIG is stable for fresh installs", () => {

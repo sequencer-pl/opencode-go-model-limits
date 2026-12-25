@@ -1,11 +1,31 @@
 # opencode-go-model-limits
 
+[![npm version](https://img.shields.io/npm/v/opencode-go-model-limits.svg)](https://www.npmjs.com/package/opencode-go-model-limits)
+[![CI](https://github.com/sequencer-pl/opencode-go-model-limits/actions/workflows/ci.yml/badge.svg)](https://github.com/sequencer-pl/opencode-go-model-limits/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 OpenCode Go model allowances, burn-rate multipliers and change tracking in the OpenCode TUI sidebar.
 
 The plugin reads the public OpenCode Go model catalog and turns it into configurable
 sidebar sections: a global list, new models, limit-free models, models whose price or
 limit changed recently, and your own named lists such as favorites or role-based picks.
-No API keys, cookies or workspace configuration are needed.
+It also ships an Insights panel (changes, new models, summary, per-model formula details),
+a settings wizard, a searchable favorites picker, color palettes and optional peak/cache/
+context-tier aware pricing. No API keys, cookies or workspace configuration are needed.
+
+## Screenshots
+
+### Sidebar
+
+![Sidebar with sections, peak glyph and pastel multipliers](https://raw.githubusercontent.com/sequencer-pl/opencode-go-model-limits/main/docs/sidebar.svg)
+
+### Insights panel
+
+![Insights panel showing formula details for the active model](https://raw.githubusercontent.com/sequencer-pl/opencode-go-model-limits/main/docs/insights.svg)
+
+### Settings wizard
+
+![Settings wizard menu](https://raw.githubusercontent.com/sequencer-pl/opencode-go-model-limits/main/docs/settings.svg)
 
 ```text
 ▼ Go Models                      go · 10:12
@@ -33,10 +53,12 @@ No API keys, cookies or workspace configuration are needed.
 ```
 
 Icons: `●` selected Go model, `✦` new model (release date within the configured
-window), `↑` / `↓` / `~` recent price or limit change, `∞` model that does not consume
-the Go allowance, `⚠` unknown custom-list entry. With the default `single` icon mode
-the highest-priority icon is shown; `multiple` mode shows every applicable icon.
-The selected model's name is also bold and accent-colored by default.
+window), `↑` / `↓` / `~` recent price or limit change, `↯` peak pricing factor active,
+`∞` model that does not consume the Go allowance, `⚠` unknown custom-list entry. With
+the default `single` icon mode the highest-priority icon is shown; `multiple` mode
+shows every applicable icon. The selected model's name is also bold and accent-colored
+by default; while the selected model is in a peak window, `↯` replaces `●` by default
+(`icons.activePeak`).
 
 ## Requirements
 
@@ -49,6 +71,12 @@ From npm:
 
 ```sh
 opencode plugin add opencode-go-model-limits
+```
+
+Or directly from GitHub (the repository includes the built `dist/`):
+
+```sh
+opencode plugin add github:sequencer-pl/opencode-go-model-limits
 ```
 
 Then restart OpenCode or run `/reload`.
@@ -469,15 +497,23 @@ use empty input to clear the override.
 
 - "New" is derived from `release_date`, because the public models endpoint has no
   explicit new flag. Console's own "New" badges can differ slightly.
-- Context-tier pricing and peak-hour multipliers are stored and diffed, but not yet
-  included in the burn-rate formula.
+- The burn multiplier is a configurable approximation, not an official OpenCode Console
+  estimate: actual cost varies with the real input/output/cache token mix, and the
+  `contextTokens` tier assumption is static. Defaults (base prices, `peak: "off"`,
+  cache weights `0`) keep the simple `input + outputWeight * output` formula.
+- Peak rules currently understand `utc_days.in`, `utc_hours.gte/gt/lt/lte` and nested
+  `any`/`all`; unknown condition fields are ignored. Cache prices missing on a model fall
+  back to its input price when cache weights are positive (marked with `*` in Details).
 - History starts at install time; changes made before the first run are not available.
 - The models endpoint is public but not a formal API contract; if it changes, the plugin
   keeps the last snapshot and reports a fetch error.
+- TUI plugin APIs evolve between OpenCode releases; developed and tested on OpenCode
+  2.6.7.
 
 ## Roadmap
 
-- Later: publishing to GitHub/npm, export, more Insights polish.
+- Export snapshot/history as JSON/CSV and more Insights polish (filters, comparisons).
+- Optional release workflow with npm trusted publishing.
 
 ## Development
 
@@ -487,8 +523,14 @@ npm test          # pure core tests with node --test
 npm run build     # compile src/tui.tsx -> dist/tui.js
 ```
 
-The tests cover JSONC config parsing, config validation, model normalization, burn-rate
-math, new/changed classification, snapshot diffing and section building.
+`dist/` is committed so GitHub installs work without a build step; CI runs the build
+and verifies that committed `dist/` is up to date. `npm pack`/`npm publish` rebuild it
+again through the `prepack` script.
+
+The tests cover JSONC config parsing and comment-preserving edits, config validation,
+model normalization, burn-rate math, pricing v2 (peak current/average, cache weights,
+TTL, context tiers), new/changed classification, snapshot diffing, section building,
+favorites, Insights data, palettes and icons.
 
 ## License
 

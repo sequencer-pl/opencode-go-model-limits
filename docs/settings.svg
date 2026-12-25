@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 560" width="860" height="560" role="img" aria-label="Go Models settings wizard">
+  <rect width="860" height="560" rx="12" fill="#0d1017"/>
+  <rect x="10" y="10" width="840" height="540" rx="10" fill="#151a23" stroke="#2a3240"/>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14">
+    <text x="34" y="46" fill="#e8edf4" font-weight="700">Go Models — Settings</text>
+    <text x="826" y="46" text-anchor="end" fill="#667386">esc</text>
+    <line x1="28" y1="62" x2="832" y2="62" stroke="#2b3444"/>
+
+    <!-- Selected row -->
+    <rect x="24" y="80" width="812" height="44" rx="6" fill="#1d2635" stroke="#3b4a61"/>
+    <text x="38" y="108" fill="#5b9cf6" font-weight="700">Plan &amp; limits</text>
+    <text x="250" y="108" fill="#aeb8c6">plan go · baseline deepseek-v4.1-flash · refresh 30m</text>
+
+    <text x="38" y="150" fill="#e8edf4">Pricing</text>
+    <text x="250" y="150" fill="#8d98a8">weights in×1 out×0.3 · peak current · context off</text>
+
+    <text x="38" y="184" fill="#e8edf4">Display</text>
+    <text x="250" y="184" fill="#8d98a8">names ≤24 · smart · active bold on</text>
+
+    <text x="38" y="218" fill="#e8edf4">Icons</text>
+    <text x="250" y="218" fill="#8d98a8">single · activePeak replace · priority missing › active › new › changed › peak › no-limit</text>
+
+    <text x="38" y="252" fill="#e8edf4">Colors &amp; palettes</text>
+    <text x="250" y="252" fill="#8d98a8">pastel palette · log scale · 0.5..50</text>
+
+    <text x="38" y="286" fill="#e8edf4">History &amp; alerts</text>
+    <text x="250" y="286" fill="#8d98a8">changes 14d · keep 90d · toasts on</text>
+
+    <text x="38" y="320" fill="#e8edf4">Lists &amp; sections</text>
+    <text x="250" y="320" fill="#8d98a8">6 sections · 1 custom list · favorites: ulubione</text>
+
+    <line x1="28" y1="340" x2="832" y2="340" stroke="#232b38"/>
+
+    <text x="38" y="370" fill="#e8edf4">Reset to defaults</text>
+    <text x="250" y="370" fill="#8d98a8">Remove all overrides from the config file (comments are kept)</text>
+
+    <text x="38" y="404" fill="#e8edf4">Show config path</text>
+    <text x="250" y="404" fill="#8d98a8">/home/sequencer/.config/opencode/go-models.jsonc</text>
+
+    <text x="38" y="438" fill="#e8edf4">← Close</text>
+    <text x="250" y="438" fill="#8d98a8">close the settings wizard</text>
+
+    <line x1="28" y1="470" x2="832" y2="470" stroke="#2b3444"/>
+    <text x="34" y="498" fill="#8d98a8">↑↓ navigate · Enter select · Esc close</text>
+    <text x="34" y="524" fill="#667386">Every change is saved to ~/.config/opencode/go-models.jsonc via jsonc-parser; comments and formatting are preserved.</text>
+  </g>
+</svg>

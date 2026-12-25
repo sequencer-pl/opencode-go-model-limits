@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 690" width="520" height="690" role="img" aria-label="opencode-go-model-limits sidebar">
+  <rect width="520" height="690" rx="12" fill="#0d1017"/>
+  <rect x="10" y="10" width="500" height="670" rx="10" fill="#151a23" stroke="#2a3240"/>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14">
+    <!-- Header -->
+    <text x="26" y="42" fill="#e8edf4" font-weight="700">▼ Go Models</text>
+    <text x="494" y="42" text-anchor="end" fill="#7c8798">go · 02:15</text>
+    <line x1="24" y1="58" x2="496" y2="58" stroke="#232b38"/>
+
+    <!-- Favorites -->
+    <text x="26" y="86" fill="#9aa7b8" font-weight="700">▼ ULUBIONE</text>
+    <text x="494" y="86" text-anchor="end" fill="#667386">6</text>
+
+    <text x="34" y="112" fill="#5b9cf6" font-weight="700">↯</text>
+    <text x="56" y="112" fill="#5b9cf6">1.0x</text>
+    <text x="104" y="112" fill="#7cc4fa" font-weight="700">DeepSeek V4.1 Flash 1214</text>
+    <text x="494" y="112" text-anchor="end" fill="#c3cbd7">$100</text>
+
+    <text x="56" y="136" fill="#b8f2db">4.1x</text>
+    <text x="104" y="136" fill="#e8edf4">GLM-5.3</text>
+    <text x="494" y="136" text-anchor="end" fill="#c3cbd7">$200</text>
+
+    <text x="56" y="160" fill="#93c5fd">0.5x</text>
+    <text x="104" y="160" fill="#e8edf4">Hy4.1 flash</text>
+    <text x="494" y="160" text-anchor="end" fill="#c3cbd7">$100</text>
+
+    <text x="56" y="184" fill="#f3dd8a">13x</text>
+    <text x="104" y="184" fill="#e8edf4">Kimi K3.1 Pro</text>
+    <text x="494" y="184" text-anchor="end" fill="#c3cbd7">$60</text>
+
+    <text x="56" y="208" fill="#b8f2db">0.8x</text>
+    <text x="104" y="208" fill="#e8edf4">GLM-5.3 Flash</text>
+    <text x="494" y="208" text-anchor="end" fill="#c3cbd7">$60</text>
+
+    <text x="56" y="232" fill="#fdba74">101x</text>
+    <text x="104" y="232" fill="#e8edf4">Gemini 4 Argon</text>
+    <text x="494" y="232" text-anchor="end" fill="#c3cbd7">$15</text>
+
+    <!-- New -->
+    <text x="26" y="270" fill="#9aa7b8" font-weight="700">▼ NOWE</text>
+    <text x="494" y="270" text-anchor="end" fill="#667386">8</text>
+
+    <text x="34" y="296" fill="#7cc4fa">✦</text>
+    <text x="56" y="296" fill="#e7e996">6.7x</text>
+    <text x="104" y="296" fill="#e8edf4">Kimi K3.2 Flash</text>
+    <text x="494" y="296" text-anchor="end" fill="#c3cbd7">$15</text>
+
+    <text x="34" y="320" fill="#7cc4fa">✦</text>
+    <text x="56" y="320" fill="#b8f2db">1.3x</text>
+    <text x="104" y="320" fill="#e8edf4">SubQ Savant 1.4</text>
+    <text x="494" y="320" text-anchor="end" fill="#c3cbd7">$30</text>
+
+    <text x="34" y="344" fill="#7cc4fa">✦</text>
+    <text x="56" y="344" fill="#b8f2db">1.3x</text>
+    <text x="104" y="344" fill="#e8edf4">SubQ Savant 1.5</text>
+    <text x="494" y="344" text-anchor="end" fill="#c3cbd7">$30</text>
+
+    <text x="34" y="368" fill="#7cc4fa">✦</text>
+    <text x="56" y="368" fill="#fdba74">41x</text>
+    <text x="104" y="368" fill="#e8edf4">GLM-5.3 Fast</text>
+    <text x="494" y="368" text-anchor="end" fill="#c3cbd7">$20</text>
+
+    <text x="34" y="392" fill="#7cc4fa">✦</text>
+    <text x="56" y="392" fill="#fdba74">76x</text>
+    <text x="104" y="392" fill="#e8edf4">Kimi K3.1 Pro Fast</text>
+    <text x="494" y="392" text-anchor="end" fill="#c3cbd7">$20</text>
+
+    <text x="34" y="416" fill="#7cc4fa">✦</text>
+    <text x="56" y="416" fill="#93c5fd">0.4x</text>
+    <text x="104" y="416" fill="#e8edf4">Muse Ember 1.1</text>
+    <text x="494" y="416" text-anchor="end" fill="#c3cbd7">$60</text>
+
+    <!-- No limit -->
+    <text x="26" y="454" fill="#9aa7b8" font-weight="700">▼ BEZ LIMITU</text>
+    <text x="494" y="454" text-anchor="end" fill="#667386">2</text>
+
+    <text x="34" y="480" fill="#667386">∞</text>
+    <text x="56" y="480" fill="#667386">0.0x</text>
+    <text x="104" y="480" fill="#aeb8c6">Beam Contributor</text>
+    <text x="494" y="480" text-anchor="end" fill="#667386">free</text>
+
+    <text x="34" y="504" fill="#667386">∞</text>
+    <text x="56" y="504" fill="#667386">0.0x</text>
+    <text x="104" y="504" fill="#aeb8c6">Iceman Contributor Free</text>
+    <text x="494" y="504" text-anchor="end" fill="#667386">free</text>
+
+    <!-- All collapsed -->
+    <text x="26" y="542" fill="#9aa7b8" font-weight="700">▶ WSZYSTKIE</text>
+    <text x="494" y="542" text-anchor="end" fill="#667386">34</text>
+
+    <line x1="24" y1="562" x2="496" y2="562" stroke="#232b38"/>
+    <text x="26" y="586" fill="#566172">Peak hours active: DeepSeek ↯ ×2</text>
+    <text x="26" y="608" fill="#566172">Pastel palette · activePeak: replace</text>
+    <text x="26" y="630" fill="#566172">Baseline: deepseek-v4.1-flash = 1.0x</text>
+  </g>
+</svg>

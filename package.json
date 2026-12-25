@@ -3,6 +3,15 @@
   "version": "0.3.1",
   "description": "OpenCode Go model limits, burn-rate multipliers and change tracking in the TUI sidebar",
   "license": "MIT",
+  "author": "sequencer-pl",
+  "homepage": "https://github.com/sequencer-pl/opencode-go-model-limits#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sequencer-pl/opencode-go-model-limits.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sequencer-pl/opencode-go-model-limits/issues"
+  },
   "type": "module",
   "keywords": [
     "opencode",
@@ -11,6 +20,8 @@
     "tui",
     "limits",
     "quota",
+    "cost",
+    "pricing",
     "models"
   ],
   "exports": {
@@ -22,6 +33,7 @@
     "dist",
     "src",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {

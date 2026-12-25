@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 640" width="920" height="640" role="img" aria-label="Go Models Insights panel">
+  <rect width="920" height="640" rx="12" fill="#0d1017"/>
+  <rect x="10" y="10" width="900" height="620" rx="10" fill="#151a23" stroke="#2a3240"/>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14">
+    <text x="26" y="42" fill="#e8edf4" font-weight="700">Go Models — Insights</text>
+    <text x="894" y="42" text-anchor="end" fill="#667386">go · baseline deepseek-v4.1-flash</text>
+
+    <text x="26" y="70" fill="#5b9cf6" font-weight="700">● 1 Changes</text>
+    <text x="132" y="70" fill="#8d98a8">2 New</text>
+    <text x="196" y="70" fill="#8d98a8">3 Summary</text>
+    <text x="286" y="70" fill="#8d98a8">4 Details</text>
+    <line x1="22" y1="84" x2="898" y2="84" stroke="#2b3444"/>
+
+    <!-- Detail header -->
+    <text x="31" y="112" fill="#5b9cf6" font-weight="700">DeepSeek V4.1 Flash 1214</text>
+    <text x="266" y="112" fill="#667386">deepseek-v4.1-flash · active · new</text>
+    <line x1="24" y1="124" x2="896" y2="124" stroke="#232b38"/>
+
+    <!-- Formula -->
+    <text x="28" y="148" fill="#9aa7b8" font-weight="700">Formula</text>
+
+    <text x="44" y="172" fill="#8d98a8">weights</text>
+    <text x="212" y="172" fill="#e8edf4">in×1 + out×0.3</text>
+
+    <text x="44" y="196" fill="#8d98a8">context tier</text>
+    <text x="212" y="196" fill="#e8edf4">base (contextTokens off)</text>
+
+    <text x="44" y="220" fill="#8d98a8">peak factor</text>
+    <text x="212" y="220" fill="#fde68a">current · ×2.0000 · active</text>
+
+    <text x="44" y="244" fill="#8d98a8">blended /1M</text>
+    <text x="212" y="244" fill="#e8edf4">1×$0.3 + 0.3×$1.2 = $0.66 / 1M</text>
+
+    <text x="44" y="268" fill="#8d98a8">monthly limit</text>
+    <text x="212" y="268" fill="#e8edf4">$100</text>
+
+    <text x="44" y="292" fill="#8d98a8">burn</text>
+    <text x="212" y="292" fill="#e8edf4">0.006600 per 1M / $</text>
+
+    <text x="44" y="316" fill="#8d98a8">baseline</text>
+    <text x="212" y="316" fill="#e8edf4">deepseek-v4.1-flash (0.006600)</text>
+
+    <text x="44" y="340" fill="#8d98a8">multiplier</text>
+    <text x="212" y="340" fill="#7cc4fa" font-weight="700">1.0x</text>
+
+    <!-- Prices & limits -->
+    <text x="28" y="374" fill="#9aa7b8" font-weight="700">Prices &amp; limits</text>
+
+    <text x="44" y="398" fill="#8d98a8">base in / out</text>
+    <text x="212" y="398" fill="#e8edf4">$0.15 / $0.6 per 1M</text>
+
+    <text x="44" y="422" fill="#8d98a8">effective in/out</text>
+    <text x="212" y="422" fill="#e8edf4">$0.3 / $1.2 per 1M</text>
+
+    <text x="44" y="446" fill="#8d98a8">cache</text>
+    <text x="212" y="446" fill="#e8edf4">read $0.003 · write —</text>
+
+    <text x="44" y="470" fill="#8d98a8">monthly limits</text>
+    <text x="212" y="470" fill="#e8edf4">go $100 · go-plus $200 · go-teams $105</text>
+
+    <text x="44" y="494" fill="#8d98a8">price rules</text>
+    <text x="212" y="494" fill="#e8edf4">peak rules configured · no tiers</text>
+
+    <!-- Model -->
+    <text x="28" y="528" fill="#9aa7b8" font-weight="700">Model</text>
+    <text x="44" y="552" fill="#8d98a8">type</text>
+    <text x="212" y="552" fill="#e8edf4">chat</text>
+    <text x="44" y="576" fill="#8d98a8">context</text>
+    <text x="212" y="576" fill="#e8edf4">1000000</text>
+    <text x="380" y="576" fill="#8d98a8">released</text>
+    <text x="478" y="576" fill="#e8edf4">2026-12-14</text>
+
+    <!-- Footer -->
+    <line x1="22" y1="596" x2="898" y2="596" stroke="#2b3444"/>
+    <text x="26" y="616" fill="#8d98a8">Backspace / ← back · 1-4 / Tab switch tabs · r refresh · f fullscreen · Esc close</text>
+  </g>
+</svg>

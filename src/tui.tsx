@@ -763,6 +763,7 @@ const setup = async (context: TuiV2Context) => {
       showToast("Model picker is not available in this host", "warning");
       return;
     }
+    let current: string | undefined;
     while (true) {
       const selected = new Set(config().lists?.[listName] ?? []);
       const models = Object.values(state().models ?? {}).sort((a: any, b: any) =>
@@ -780,6 +781,7 @@ const setup = async (context: TuiV2Context) => {
       const choice = await d.select<string>({
         title: `${listName} — ${selected.size} selected`,
         placeholder: "Search models… (Esc to close)",
+        current,
         options,
         search: (query: string, opts: any[]) => {
           const q = String(query ?? "").trim().toLowerCase();
@@ -794,6 +796,9 @@ const setup = async (context: TuiV2Context) => {
       });
       if (choice === undefined) return;
       toggleListModel(listName, choice, false);
+      // Keep the reopened picker focused on the row that was just toggled
+      // instead of jumping back to the top of the list.
+      current = choice;
     }
   };
 

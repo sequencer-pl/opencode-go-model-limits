@@ -1,6 +1,6 @@
 {
   "name": "opencode-go-model-limits",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "OpenCode Go model limits, burn-rate multipliers and change tracking in the TUI sidebar",
   "license": "MIT",
   "type": "module",

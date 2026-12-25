@@ -1,0 +1,1151 @@
+// Pure core for opencode-go-model-limits. No JSX, no Solid, no host imports.
+// Keeping the data, config and formatting logic here makes it easy to test
+// with plain `node --test` and keeps the TUI layer focused on rendering.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export const PLUGIN_VERSION = "0.1.0";
+export const API_URL = "https://opencode.ai/inference/go/v1/models";
+export const STATE_VERSION = 1;
+
+export const VALID_PLANS = ["go", "go-plus", "go-teams"];
+export const PLAN_KEYS = ["go", "go-plus", "go-teams"];
+export const VALID_COLUMNS = ["mult", "name", "limit", "price", "context"];
+export const VALID_SORTS = ["burn", "name", "limit", "config", "new", "changed"];
+export const BUILTIN_LISTS = [
+  "all",
+  "new",
+  "no-limit",
+  "featured",
+  "changed-price",
+  "changed-limit",
+  "changed",
+];
+
+export const BUILTIN_TITLES = {
+  all: "All",
+  new: "New",
+  "no-limit": "No limit",
+  featured: "Featured",
+  "changed-price": "Price changed",
+  "changed-limit": "Limit changed",
+  changed: "Changed",
+};
+
+export const DEFAULT_SECTIONS = [
+  { list: "new", title: "New" },
+  { list: "changed-price", title: "Price changed" },
+  { list: "changed-limit", title: "Limit changed" },
+  { list: "no-limit", title: "No limit" },
+  { list: "all", title: "All" },
+];
+
+export const DEFAULT_CONFIG = {
+  plan: "go",
+  refreshMinutes: 30,
+  showTypes: ["chat"],
+  new: { withinDays: 14 },
+  baseline: "min",
+  outputWeight: 0.3,
+  sections: DEFAULT_SECTIONS,
+  lists: {},
+  columns: ["mult", "name", "limit"],
+  nameMaxChars: 26,
+  colors: {
+    goodUpTo: 1.5,
+    warnUpTo: 5,
+    good: "success",
+    warning: "warning",
+    bad: "error",
+  },
+  history: {
+    changedWithinDays: 14,
+    retentionDays: 90,
+    maxEntries: 1000,
+  },
+  alerts: {
+    toastOnLimitChange: true,
+    toastOnPriceChange: true,
+  },
+};
+
+const DAY_MS = 86400000;
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+export function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function asString(value, fallback = "") {
+  return typeof value === "string" ? value : fallback;
+}
+
+function stableStringify(value) {
+  if (value === undefined || value === null) return null;
+  return JSON.stringify(value);
+}
+
+export function toMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? Date.now() : parsed;
+  }
+  return Date.now();
+}
+
+// ---------------------------------------------------------------------------
+// JSONC parsing (comments + trailing commas) without external dependencies
+// ---------------------------------------------------------------------------
+
+export function parseJsonc(text) {
+  let input = String(text ?? "");
+  if (input.charCodeAt(0) === 0xfeff) input = input.slice(1);
+
+  let out = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    const next = input[i + 1];
+
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      while (i < input.length && input[i] !== "\n") i += 1;
+      out += "\n";
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < input.length && !(input[i] === "*" && input[i + 1] === "/")) i += 1;
+      i += 1; // skip the closing slash too; the for-loop increment skips the rest
+      continue;
+    }
+
+    out += ch;
+  }
+
+  if (inString) throw new Error("Unterminated string in JSONC");
+  out = out.replace(/,(\s*[}\]])/g, "$1");
+  return JSON.parse(out);
+}
+
+// ---------------------------------------------------------------------------
+// Config loading and normalization
+// ---------------------------------------------------------------------------
+
+export function resolveConfigPath(env = process.env, home = os.homedir()) {
+  if (env.OPENCODE_GO_MODELS_CONFIG) return env.OPENCODE_GO_MODELS_CONFIG;
+  const base = env.XDG_CONFIG_HOME || path.join(home, ".config");
+  return path.join(base, "opencode", "go-models.jsonc");
+}
+
+export function resolveDataDir(env = process.env, home = os.homedir()) {
+  if (env.OPENCODE_GO_MODELS_DATA_DIR) return env.OPENCODE_GO_MODELS_DATA_DIR;
+  const base = env.XDG_DATA_HOME || path.join(home, ".local", "share");
+  return path.join(base, "opencode", "go-models");
+}
+
+export function resolveStatePath(env = process.env, home = os.homedir()) {
+  return path.join(resolveDataDir(env, home), "state.json");
+}
+
+export function normalizeConfig(raw) {
+  const warnings = [];
+  const source = isObject(raw) ? raw : {};
+  const config = cloneJson(DEFAULT_CONFIG);
+
+  if (typeof source.plan === "string") {
+    if (VALID_PLANS.includes(source.plan)) config.plan = source.plan;
+    else warnings.push(`Unknown plan "${source.plan}", using "${config.plan}"`);
+  }
+
+  if (source.refreshMinutes !== undefined) {
+    const n = finiteNumber(source.refreshMinutes);
+    if (n !== null && n >= 1 && n <= 1440) config.refreshMinutes = n;
+    else warnings.push("refreshMinutes must be between 1 and 1440, using default");
+  }
+
+  if (source.showTypes !== undefined) {
+    if (Array.isArray(source.showTypes)) {
+      const types = source.showTypes.filter((t) => typeof t === "string" && t.trim());
+      if (types.length > 0) config.showTypes = [...new Set(types.map((t) => t.trim()))];
+      else warnings.push("showTypes must contain at least one model type, using default");
+    } else {
+      warnings.push("showTypes must be an array of strings, using default");
+    }
+  }
+
+  if (isObject(source.new)) {
+    if (source.new.withinDays !== undefined) {
+      const n = finiteNumber(source.new.withinDays);
+      if (n !== null && n >= 0 && n <= 3650) config.new.withinDays = n;
+      else warnings.push("new.withinDays must be between 0 and 3650, using default");
+    }
+  } else if (source.new !== undefined) {
+    warnings.push("new must be an object, using default");
+  }
+
+  if (source.baseline !== undefined) {
+    if (typeof source.baseline === "string" && source.baseline.trim()) {
+      config.baseline = source.baseline.trim();
+    } else {
+      warnings.push("baseline must be a model id or \"min\", using default");
+    }
+  }
+
+  if (source.outputWeight !== undefined) {
+    const n = finiteNumber(source.outputWeight);
+    if (n !== null && n >= 0 && n <= 100) config.outputWeight = n;
+    else warnings.push("outputWeight must be a number between 0 and 100, using default");
+  }
+
+  if (source.columns !== undefined) {
+    if (Array.isArray(source.columns)) {
+      const cols = [];
+      for (const col of source.columns) {
+        if (VALID_COLUMNS.includes(col) && !cols.includes(col)) cols.push(col);
+        else if (!VALID_COLUMNS.includes(col)) warnings.push(`Unknown column "${col}" ignored`);
+      }
+      if (!cols.includes("name")) cols.unshift("name");
+      if (cols.length > 0) config.columns = cols;
+    } else {
+      warnings.push("columns must be an array, using default");
+    }
+  }
+
+  if (source.nameMaxChars !== undefined) {
+    const n = finiteNumber(source.nameMaxChars);
+    if (n !== null && n >= 4 && n <= 80) config.nameMaxChars = Math.floor(n);
+    else warnings.push("nameMaxChars must be between 4 and 80, using default");
+  }
+
+  if (isObject(source.colors)) {
+    const colors = source.colors;
+    for (const key of ["goodUpTo", "warnUpTo"]) {
+      if (colors[key] !== undefined) {
+        const n = finiteNumber(colors[key]);
+        if (n !== null && n >= 0) config.colors[key] = n;
+        else warnings.push(`colors.${key} must be a non-negative number, using default`);
+      }
+    }
+    if (config.colors.goodUpTo > config.colors.warnUpTo) {
+      warnings.push("colors.goodUpTo is greater than colors.warnUpTo; thresholds swapped");
+      const tmp = config.colors.goodUpTo;
+      config.colors.goodUpTo = config.colors.warnUpTo;
+      config.colors.warnUpTo = tmp;
+    }
+    for (const key of ["good", "warning", "bad"]) {
+      if (colors[key] !== undefined) {
+        if (typeof colors[key] === "string" && colors[key].trim()) config.colors[key] = colors[key].trim();
+        else warnings.push(`colors.${key} must be a color name or hex string, using default`);
+      }
+    }
+  } else if (source.colors !== undefined) {
+    warnings.push("colors must be an object, using default");
+  }
+
+  if (isObject(source.history)) {
+    const h = source.history;
+    if (h.changedWithinDays !== undefined) {
+      const n = finiteNumber(h.changedWithinDays);
+      if (n !== null && n >= 0 && n <= 3650) config.history.changedWithinDays = n;
+      else warnings.push("history.changedWithinDays must be between 0 and 3650, using default");
+    }
+    if (h.retentionDays !== undefined) {
+      const n = finiteNumber(h.retentionDays);
+      if (n !== null && n >= 1 && n <= 3650) config.history.retentionDays = Math.floor(n);
+      else warnings.push("history.retentionDays must be between 1 and 3650, using default");
+    }
+    if (h.maxEntries !== undefined) {
+      const n = finiteNumber(h.maxEntries);
+      if (n !== null && n >= 1 && n <= 100000) config.history.maxEntries = Math.floor(n);
+      else warnings.push("history.maxEntries must be between 1 and 100000, using default");
+    }
+  } else if (source.history !== undefined) {
+    warnings.push("history must be an object, using default");
+  }
+
+  if (isObject(source.alerts)) {
+    for (const key of ["toastOnLimitChange", "toastOnPriceChange"]) {
+      if (source.alerts[key] !== undefined) {
+        if (typeof source.alerts[key] === "boolean") config.alerts[key] = source.alerts[key];
+        else warnings.push(`alerts.${key} must be a boolean, using default`);
+      }
+    }
+  } else if (source.alerts !== undefined) {
+    warnings.push("alerts must be an object, using default");
+  }
+
+  // Custom lists.
+  if (source.lists !== undefined) {
+    if (isObject(source.lists)) {
+      for (const [name, ids] of Object.entries(source.lists)) {
+        if (!name.trim()) continue;
+        if (BUILTIN_LISTS.includes(name)) {
+          warnings.push(`lists.${name} conflicts with a built-in list and was ignored`);
+          continue;
+        }
+        if (!Array.isArray(ids)) {
+          warnings.push(`lists.${name} must be an array of model ids`);
+          continue;
+        }
+        const clean = [];
+        for (const id of ids) {
+          if (typeof id !== "string" || !id.trim()) continue;
+          if (!clean.includes(id.trim())) clean.push(id.trim());
+        }
+        config.lists[name] = clean;
+      }
+    } else {
+      warnings.push("lists must be an object, using default");
+    }
+  }
+
+  // Sections.
+  if (source.sections !== undefined) {
+    if (!Array.isArray(source.sections)) {
+      warnings.push("sections must be an array, using default");
+    } else {
+      const sections = [];
+      source.sections.forEach((entry, index) => {
+        const rawEntry = typeof entry === "string" ? { list: entry } : entry;
+        if (!isObject(rawEntry) || typeof rawEntry.list !== "string" || !rawEntry.list.trim()) {
+          warnings.push(`sections[${index}] has no list name and was skipped`);
+          return;
+        }
+        const list = rawEntry.list.trim();
+        const known = BUILTIN_LISTS.includes(list) || Object.prototype.hasOwnProperty.call(config.lists, list);
+        if (!known) {
+          warnings.push(`sections[${index}] references unknown list "${list}" and was skipped`);
+          return;
+        }
+        const section = { list };
+        section.title =
+          typeof rawEntry.title === "string" && rawEntry.title.trim()
+            ? rawEntry.title.trim()
+            : BUILTIN_TITLES[list] || list;
+        if (rawEntry.collapsed !== undefined) {
+          if (typeof rawEntry.collapsed === "boolean") section.collapsed = rawEntry.collapsed;
+          else warnings.push(`sections[${index}].collapsed must be a boolean`);
+        }
+        if (rawEntry.limit !== undefined) {
+          const n = finiteNumber(rawEntry.limit);
+          if (n !== null && n >= 1 && n <= 10000) section.limit = Math.floor(n);
+          else warnings.push(`sections[${index}].limit must be a positive integer`);
+        }
+        if (rawEntry.sort !== undefined) {
+          if (VALID_SORTS.includes(rawEntry.sort)) section.sort = rawEntry.sort;
+          else warnings.push(`sections[${index}].sort must be one of ${VALID_SORTS.join(", ")}`);
+        }
+        if (rawEntry.withinDays !== undefined) {
+          const n = finiteNumber(rawEntry.withinDays);
+          if (n !== null && n >= 0 && n <= 3650) section.withinDays = n;
+          else warnings.push(`sections[${index}].withinDays must be between 0 and 3650`);
+        }
+        if (rawEntry.showEmpty !== undefined) {
+          if (typeof rawEntry.showEmpty === "boolean") section.showEmpty = rawEntry.showEmpty;
+          else warnings.push(`sections[${index}].showEmpty must be a boolean`);
+        }
+        sections.push(section);
+      });
+      config.sections = sections;
+    }
+  }
+
+  return { config, warnings };
+}
+
+export function loadConfig(filePath = resolveConfigPath()) {
+  let exists = false;
+  try {
+    exists = fs.existsSync(filePath);
+  } catch {
+    exists = false;
+  }
+  if (!exists) {
+    return { config: cloneJson(DEFAULT_CONFIG), warnings: [], path: filePath, exists: false };
+  }
+  try {
+    const text = fs.readFileSync(filePath, "utf8");
+    const raw = parseJsonc(text);
+    const result = normalizeConfig(raw);
+    return { ...result, path: filePath, exists: true };
+  } catch (error) {
+    const result = normalizeConfig({});
+    result.warnings.unshift(`Cannot read config ${filePath}: ${error.message}`);
+    return { ...result, path: filePath, exists: true };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// API normalization
+// ---------------------------------------------------------------------------
+
+function normalizeMonthlyUsage(raw) {
+  if (!isObject(raw)) return null;
+  const monthly = {};
+  for (const key of PLAN_KEYS) {
+    const value = finiteNumber(raw[key]);
+    monthly[key] = value;
+  }
+  return monthly;
+}
+
+function normalizePrice(cost) {
+  const text = isObject(cost?.text) ? cost.text : {};
+  const input = finiteNumber(text.input?.price);
+  const output = finiteNumber(text.output?.price);
+  const cacheRead = finiteNumber(text.input?.cache?.read);
+  const cacheWriteRaw = text.input?.cache?.write;
+  const inputOverridesRaw = text.input?.overrides;
+  const outputOverridesRaw = text.output?.overrides;
+  const multipliersRaw = cost?.multipliers;
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite: cacheWriteRaw === undefined ? null : stableStringify(cacheWriteRaw),
+    inputOverrides: inputOverridesRaw === undefined ? null : stableStringify(inputOverridesRaw),
+    outputOverrides: outputOverridesRaw === undefined ? null : stableStringify(outputOverridesRaw),
+    multipliers: multipliersRaw === undefined ? null : stableStringify(multipliersRaw),
+  };
+}
+
+export function normalizeModel(raw) {
+  if (!isObject(raw) || typeof raw.id !== "string" || !raw.id.trim()) {
+    throw new Error("Model entry has no id");
+  }
+  const id = raw.id.trim();
+  const go = isObject(raw.go) ? raw.go : {};
+  return {
+    id,
+    name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : id,
+    type: typeof raw.type === "string" ? raw.type : "chat",
+    description: typeof raw.description === "string" ? raw.description : "",
+    releaseDate: typeof raw.release_date === "string" ? raw.release_date : null,
+    lastUpdated: typeof raw.last_updated === "string" ? raw.last_updated : null,
+    context: finiteNumber(raw.limit?.context),
+    monthlyUsage: normalizeMonthlyUsage(go.monthly_usage),
+    featured: go.featured === true,
+    training: typeof go.training === "boolean" ? go.training : null,
+    zdr: typeof go.zdr === "boolean" ? go.zdr : null,
+    limitedRegions: go.limited_regions === true,
+    price: normalizePrice(raw.cost),
+  };
+}
+
+export function normalizeApiModels(payload) {
+  if (!isObject(payload) || !Array.isArray(payload.data)) {
+    throw new Error("Unexpected models API response (missing data array)");
+  }
+  const models = [];
+  for (const entry of payload.data) {
+    try {
+      models.push(normalizeModel(entry));
+    } catch {
+      // Skip malformed entries rather than dropping the whole catalog.
+    }
+  }
+  if (models.length === 0) throw new Error("Models API returned no usable models");
+  return models;
+}
+
+export function snapshotFromModels(models) {
+  const snapshot = {};
+  for (const model of models) snapshot[model.id] = model;
+  return snapshot;
+}
+
+// ---------------------------------------------------------------------------
+// State, fetching and history
+// ---------------------------------------------------------------------------
+
+export function defaultState() {
+  return {
+    version: STATE_VERSION,
+    initialized: false,
+    firstSeenAt: null,
+    lastSuccessAt: null,
+    models: {},
+    firstSeen: {},
+    history: [],
+  };
+}
+
+export function parseState(text) {
+  const parsed = JSON.parse(text);
+  if (!isObject(parsed)) throw new Error("State is not an object");
+  const safe = defaultState();
+  safe.version = STATE_VERSION;
+  safe.initialized = parsed.initialized === true;
+  safe.firstSeenAt = typeof parsed.firstSeenAt === "string" ? parsed.firstSeenAt : null;
+  safe.lastSuccessAt = typeof parsed.lastSuccessAt === "string" ? parsed.lastSuccessAt : null;
+  safe.models = isObject(parsed.models) ? parsed.models : {};
+  safe.firstSeen = isObject(parsed.firstSeen) ? parsed.firstSeen : {};
+  safe.history = Array.isArray(parsed.history) ? parsed.history.filter(isObject) : [];
+  return safe;
+}
+
+export function loadState(filePath = resolveStatePath()) {
+  try {
+    if (!fs.existsSync(filePath)) return { state: defaultState(), path: filePath, error: null };
+    const text = fs.readFileSync(filePath, "utf8");
+    return { state: parseState(text), path: filePath, error: null };
+  } catch (error) {
+    return { state: defaultState(), path: filePath, error: error.message };
+  }
+}
+
+export function saveState(filePath, state) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+  fs.renameSync(tmp, filePath);
+}
+
+export async function fetchGoModels({ fetchImpl = globalThis.fetch, url = API_URL, timeoutMs = 10000 } = {}) {
+  if (typeof fetchImpl !== "function") throw new Error("fetch is not available");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      headers: {
+        accept: "application/json",
+        "user-agent": `opencode-go-model-limits/${PLUGIN_VERSION}`,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = await res.json();
+    return normalizeApiModels(payload);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function numericDirection(oldValue, newValue) {
+  if (typeof oldValue === "number" && typeof newValue === "number") {
+    return newValue > oldValue ? "up" : newValue < oldValue ? "down" : "changed";
+  }
+  if (oldValue === null && typeof newValue === "number") return "up";
+  if (typeof oldValue === "number" && newValue === null) return "down";
+  return "changed";
+}
+
+const PRICE_FIELDS = [
+  ["input", true],
+  ["output", true],
+  ["cacheRead", true],
+  ["cacheWrite", false],
+  ["inputOverrides", false],
+  ["outputOverrides", false],
+  ["multipliers", false],
+];
+
+export function pruneHistory(history, config, now) {
+  const nowMs = toMs(now);
+  const retentionMs = config.history.retentionDays * DAY_MS;
+  let out = history.filter((entry) => {
+    const at = Date.parse(entry?.at);
+    return Number.isFinite(at) && nowMs - at <= retentionMs;
+  });
+  const maxEntries = config.history.maxEntries;
+  if (out.length > maxEntries) out = out.slice(out.length - maxEntries);
+  return out;
+}
+
+export function applyFetch({ state, models, config, now = Date.now(), preserveFirstSeen = true }) {
+  const nowMs = toMs(now);
+  const iso = new Date(nowMs).toISOString();
+  const prevState = state && isObject(state) ? state : defaultState();
+  const prevModels = isObject(prevState.models) ? prevState.models : {};
+  const nextModels = snapshotFromModels(models);
+  const wasInitialized = prevState.initialized === true;
+  const firstSeen = { ...(isObject(prevState.firstSeen) ? prevState.firstSeen : {}) };
+  const entries = [];
+  const alerts = [];
+
+  // Drop firstSeen entries for models that disappeared. If they return later,
+  // they are treated as newly observed again.
+  for (const id of Object.keys(firstSeen)) {
+    if (!nextModels[id]) delete firstSeen[id];
+  }
+
+  if (!wasInitialized) {
+    for (const id of Object.keys(nextModels)) {
+      if (!firstSeen[id]) firstSeen[id] = iso;
+    }
+  } else {
+    for (const id of Object.keys(nextModels)) {
+      const next = nextModels[id];
+      const prev = prevModels[id];
+      if (!prev) {
+        firstSeen[id] = iso;
+        entries.push({ at: iso, kind: "added", id, field: null, old: null, new: next.name, direction: "up" });
+        continue;
+      }
+      if (!firstSeen[id]) firstSeen[id] = iso;
+
+      for (const planKey of PLAN_KEYS) {
+        const oldLimit = finiteNumber(prev.monthlyUsage?.[planKey]);
+        const newLimit = finiteNumber(next.monthlyUsage?.[planKey]);
+        if (oldLimit !== newLimit) {
+          entries.push({
+            at: iso,
+            kind: "limit",
+            id,
+            field: planKey,
+            old: oldLimit,
+            new: newLimit,
+            direction: numericDirection(oldLimit, newLimit),
+          });
+        }
+      }
+
+      const prevPrice = prev.price || {};
+      const nextPrice = next.price || {};
+      for (const [field, numeric] of PRICE_FIELDS) {
+        const oldValue = numeric ? finiteNumber(prevPrice[field]) : prevPrice[field] ?? null;
+        const newValue = numeric ? finiteNumber(nextPrice[field]) : nextPrice[field] ?? null;
+        if (oldValue !== newValue) {
+          entries.push({
+            at: iso,
+            kind: "price",
+            id,
+            field,
+            old: oldValue,
+            new: newValue,
+            direction: numeric ? numericDirection(oldValue, newValue) : "changed",
+          });
+        }
+      }
+    }
+
+    for (const id of Object.keys(prevModels)) {
+      if (!nextModels[id]) {
+        const prev = prevModels[id];
+        entries.push({ at: iso, kind: "removed", id, field: null, old: prev?.name ?? id, new: null, direction: "down" });
+      }
+    }
+  }
+
+  for (const entry of entries) {
+    if (entry.kind === "limit" && config.alerts.toastOnLimitChange) alerts.push(entry);
+    if (entry.kind === "price" && config.alerts.toastOnPriceChange) alerts.push(entry);
+  }
+
+  const history = pruneHistory([...(Array.isArray(prevState.history) ? prevState.history : []), ...entries], config, nowMs);
+
+  return {
+    state: {
+      version: STATE_VERSION,
+      initialized: true,
+      firstSeenAt: prevState.firstSeenAt || iso,
+      lastSuccessAt: iso,
+      models: nextModels,
+      firstSeen,
+      history,
+    },
+    entries,
+    alerts,
+    isInitial: !wasInitialized,
+    preservedFirstSeen: preserveFirstSeen,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+
+export function clipText(text, max) {
+  const value = String(text ?? "");
+  if (max < 4) max = 4;
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+export function formatMultiplier(mult) {
+  if (mult === null || mult === undefined || !Number.isFinite(mult)) return "?";
+  if (mult === 0) return "0.0x";
+  if (mult >= 10) return `${Math.round(mult)}x`;
+  return `${mult.toFixed(1)}x`;
+}
+
+export function formatLimit(value) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "?";
+  return `$${value.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+}
+
+export function formatPriceValue(value) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "?";
+  return `$${value.toFixed(value >= 1 ? 2 : 3).replace(/0+$/, "").replace(/\.$/, "")}`;
+}
+
+export function formatPrice(model) {
+  const input = formatPriceValue(model.price?.input);
+  const output = formatPriceValue(model.price?.output);
+  return `${input}/${output}`;
+}
+
+export function formatContext(context) {
+  if (context === null || context === undefined || !Number.isFinite(context)) return "?";
+  if (context >= 1000000) return `${context / 1000000}M`;
+  if (context >= 1000) return `${Math.round(context / 1000)}k`;
+  return String(context);
+}
+
+export function formatClock(value) {
+  const ms = toMs(value);
+  const date = new Date(ms);
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+export function formatChangeValue(field, value) {
+  if (value === null || value === undefined) return "–";
+  if (typeof value === "number") {
+    if (["input", "output", "cacheRead"].includes(field)) return formatPriceValue(value);
+    return formatLimit(value);
+  }
+  if (field === "cacheWrite" || field === "inputOverrides" || field === "outputOverrides" || field === "multipliers") {
+    return "changed";
+  }
+  return String(value);
+}
+
+// ---------------------------------------------------------------------------
+// Metrics and views
+// ---------------------------------------------------------------------------
+
+export function isNewModel(model, config, now = Date.now()) {
+  const withinDays = config.new?.withinDays ?? 14;
+  if (withinDays <= 0 || !model.releaseDate) return false;
+  const released = Date.parse(`${model.releaseDate}T00:00:00Z`);
+  if (!Number.isFinite(released)) return false;
+  const age = toMs(now) - released;
+  return age >= -DAY_MS && age <= withinDays * DAY_MS;
+}
+
+export function resolveActiveModelId(activeModel) {
+  if (!activeModel) return null;
+  if (typeof activeModel === "string") return activeModel;
+  if (typeof activeModel === "object") {
+    if (activeModel.providerID && activeModel.providerID !== "opencode-go" && activeModel.providerID !== "go") {
+      return null;
+    }
+    return activeModel.modelID || activeModel.id || null;
+  }
+  return null;
+}
+
+export function isActiveModel(modelId, activeModel) {
+  const activeId = resolveActiveModelId(activeModel);
+  if (!activeId) return false;
+  if (activeId === modelId) return true;
+  const shortActive = String(activeId).split("/").pop();
+  return shortActive === modelId;
+}
+
+export function computeMetrics(models, config) {
+  const baseById = new Map();
+  const rawBurn = new Map();
+  const showTypes = new Set(config.showTypes ?? SHOW_TYPES_DEFAULT);
+
+  for (const model of models) {
+    const input = finiteNumber(model.price?.input);
+    const output = finiteNumber(model.price?.output);
+    const blurred = input !== null ? input + config.outputWeight * (output ?? 0) : null;
+    const limit = finiteNumber(model.monthlyUsage?.[config.plan]);
+    const hasPositiveLimit = limit !== null && limit > 0;
+    const noLimit = !hasPositiveLimit || (blurred !== null && blurred <= 0);
+    const burn = noLimit ? 0 : blurred !== null ? blurred / limit : null;
+    const view = {
+      model,
+      id: model.id,
+      name: model.name,
+      type: model.type,
+      featured: model.featured === true,
+      releaseDate: model.releaseDate,
+      limit: hasPositiveLimit ? limit : null,
+      blended: blurred,
+      noLimit,
+      burn,
+      context: model.context,
+      priceText: formatPrice(model),
+      contextText: formatContext(model.context),
+      limitText: noLimit ? "free" : formatLimit(hasPositiveLimit ? limit : null),
+    };
+    baseById.set(model.id, view);
+    if (typeof burn === "number" && Number.isFinite(burn) && burn > 0) {
+      rawBurn.set(model.id, { burn, type: model.type });
+    }
+  }
+
+  let baselineBurn = null;
+  let baselineId = null;
+
+  const baselineConfig = String(config.baseline ?? "min").trim();
+  if (baselineConfig.toLowerCase() !== "min") {
+    const match = [...baseById.values()].find((v) => v.id.toLowerCase() === baselineConfig.toLowerCase());
+    if (match && typeof match.burn === "number" && match.burn > 0) {
+      baselineBurn = match.burn;
+      baselineId = match.id;
+    }
+  }
+
+  if (baselineBurn === null && rawBurn.size > 0) {
+    let minBurn = Infinity;
+    let minId = null;
+    for (const [id, info] of rawBurn.entries()) {
+      if (!showTypes.has(info.type)) continue;
+      if (info.burn < minBurn) {
+        minBurn = info.burn;
+        minId = id;
+      }
+    }
+    if (minId !== null) {
+      baselineBurn = minBurn;
+      baselineId = minId;
+    }
+  }
+
+  return { views: [...baseById.values()], baselineBurn, baselineId };
+}
+
+function colorClassFor(view, config) {
+  if (view.noLimit || view.multValue === null || !Number.isFinite(view.multValue)) return "muted";
+  if (view.multValue <= config.colors.goodUpTo) return "good";
+  if (view.multValue <= config.colors.warnUpTo) return "warning";
+  return "bad";
+}
+
+export function finalizeViews(metrics, config, { activeModel = null, now = Date.now() } = {}) {
+  const { views, baselineBurn, baselineId } = metrics;
+  return views.map((view) => {
+    const multValue =
+      view.noLimit ? 0 : view.burn !== null && baselineBurn ? view.burn / baselineBurn : null;
+    const enriched = {
+      ...view,
+      multValue,
+      multText: view.noLimit ? "0.0x" : formatMultiplier(multValue),
+      isNew: isNewModel(view.model, config, now),
+      isActive: isActiveModel(view.id, activeModel),
+      baselineId,
+      baselineBurn,
+    };
+    enriched.colorClass = colorClassFor(enriched, config);
+    return enriched;
+  });
+}
+
+function historyForModel(history, id) {
+  if (!Array.isArray(history) || history.length === 0) return [];
+  return history.filter((entry) => entry.id === id);
+}
+
+function within(entry, nowMs, days) {
+  const at = Date.parse(entry.at);
+  if (!Number.isFinite(at)) return false;
+  return nowMs - at <= Math.max(0, days) * DAY_MS && at <= nowMs + 60000;
+}
+
+export function latestChange(modelHistory, nowMs, withinDays, kinds) {
+  let latest = null;
+  for (const entry of modelHistory) {
+    if (kinds && !kinds.includes(entry.kind)) continue;
+    if (!within(entry, nowMs, withinDays)) continue;
+    if (!latest || Date.parse(entry.at) >= Date.parse(latest.at)) latest = entry;
+  }
+  return latest;
+}
+
+export function changeTone(change) {
+  if (!change) return null;
+  if (change.direction === "changed") return "warn";
+  if (change.kind === "limit") return change.direction === "up" ? "good" : "bad";
+  if (change.kind === "price") return change.direction === "up" ? "bad" : "good";
+  return "warn";
+}
+
+function sortViews(views, sort, history, { nowMs, withinDays }) {
+  const list = [...views];
+  if (sort === "name") {
+    list.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  } else if (sort === "limit") {
+    list.sort((a, b) => (b.limit ?? -1) - (a.limit ?? -1) || a.name.localeCompare(b.name));
+  } else if (sort === "new") {
+    list.sort((a, b) => {
+      const da = a.releaseDate ? Date.parse(a.releaseDate) : -Infinity;
+      const db = b.releaseDate ? Date.parse(b.releaseDate) : -Infinity;
+      return db - da || a.name.localeCompare(b.name);
+    });
+  } else if (sort === "changed") {
+    const latestMs = (view) => {
+      const entry = latestChange(historyForModel(history, view.id), nowMs, withinDays, ["price", "limit"]);
+      return entry ? Date.parse(entry.at) : -Infinity;
+    };
+    list.sort((a, b) => latestMs(b) - latestMs(a) || a.name.localeCompare(b.name));
+  } else if (sort === "config") {
+    list.sort((a, b) => a._configIndex - b._configIndex);
+  } else {
+    // burn: paid models first by burn ascending; free/unknown at the end.
+    list.sort((a, b) => {
+      const ka = a.noLimit || a.burn === null ? Infinity : a.burn;
+      const kb = b.noLimit || b.burn === null ? Infinity : b.burn;
+      return ka - kb || a.name.localeCompare(b.name);
+    });
+  }
+  return list;
+}
+
+function rowFromView(view, { config, now, withinDays, history, list }) {
+  const modelHistory = historyForModel(history, view.id);
+  const latestAny = latestChange(modelHistory, now, withinDays, ["price", "limit"]);
+  const latestPrice = latestChange(modelHistory, now, withinDays, ["price"]);
+  const latestLimit = latestChange(modelHistory, now, withinDays, ["limit"]);
+  const change =
+    list === "changed-price"
+      ? latestPrice
+      : list === "changed-limit"
+        ? latestLimit
+        : list === "new" || list === "no-limit"
+          ? null
+          : latestAny;
+  return {
+    id: view.id,
+    name: clipText(view.name, config.nameMaxChars),
+    fullName: view.name,
+    type: view.type,
+    active: view.isActive,
+    isNew: view.isNew,
+    noLimit: view.noLimit,
+    multValue: view.multValue,
+    multText: view.multText,
+    limit: view.limit,
+    limitText: view.limitText,
+    priceText: view.priceText,
+    contextText: view.contextText,
+    colorClass: view.colorClass,
+    change: change
+      ? {
+          at: change.at,
+          kind: change.kind,
+          field: change.field,
+          old: change.old,
+          new: change.new,
+          direction: change.direction,
+          tone: changeTone(change),
+        }
+      : null,
+    _configIndex: view._configIndex,
+    _latestChangeAt: change ? Date.parse(change.at) : null,
+  };
+}
+
+function missingRow(id, config) {
+  return {
+    id,
+    name: clipText(`? ${id}`, config.nameMaxChars),
+    fullName: id,
+    missing: true,
+    active: false,
+    isNew: false,
+    noLimit: false,
+    multValue: null,
+    multText: "?",
+    limit: null,
+    limitText: "?",
+    priceText: "?",
+    contextText: "?",
+    colorClass: "muted",
+    change: null,
+  };
+}
+
+const SHOW_TYPES_DEFAULT = ["chat"];
+
+export function buildSections({ state, config, activeModel = null, now = Date.now() }) {
+  const nowMs = toMs(now);
+  const models = Object.values(isObject(state?.models) ? state.models : {});
+  const showTypes = config.showTypes ?? SHOW_TYPES_DEFAULT;
+  const metrics = computeMetrics(models, config);
+  const views = finalizeViews(metrics, config, { activeModel, now: nowMs });
+  const viewsById = new Map(views.map((v) => [v.id, v]));
+  const history = Array.isArray(state?.history) ? state.history : [];
+  const visibleViews = views.filter((v) => showTypes.includes(v.type));
+
+  const viewForBuiltinList = (list, sectionWithinDays) => {
+    switch (list) {
+      case "all":
+        return visibleViews.filter(() => true);
+      case "new":
+        return visibleViews.filter((v) => v.isNew);
+      case "no-limit":
+        return visibleViews.filter((v) => v.noLimit);
+      case "featured":
+        return visibleViews.filter((v) => v.featured);
+      case "changed-price":
+        return visibleViews.filter(
+          (v) => latestChange(historyForModel(history, v.id), nowMs, sectionWithinDays, ["price"]) !== null
+        );
+      case "changed-limit":
+        return visibleViews.filter(
+          (v) => latestChange(historyForModel(history, v.id), nowMs, sectionWithinDays, ["limit"]) !== null
+        );
+      case "changed":
+        return visibleViews.filter(
+          (v) => latestChange(historyForModel(history, v.id), nowMs, sectionWithinDays, ["price", "limit"]) !== null
+        );
+      default:
+        return [];
+    }
+  };
+
+  const sections = [];
+  const warnings = [];
+  const sectionList = Array.isArray(config.sections) ? config.sections : [];
+  let totalRows = 0;
+
+  sectionList.forEach((section, index) => {
+    if (!isObject(section) || typeof section.list !== "string") return;
+    const list = section.list;
+    const withinDays = section.withinDays ?? config.history.changedWithinDays;
+    const isBuiltin = BUILTIN_LISTS.includes(list);
+    const customIds = !isBuiltin && Array.isArray(config.lists?.[list]) ? config.lists[list] : null;
+    if (!isBuiltin && !customIds) {
+      warnings.push(`Unknown list "${list}"`);
+      return;
+    }
+
+    let sourceViews;
+    let defaultSort;
+    if (isBuiltin) {
+      sourceViews = viewForBuiltinList(list, withinDays).map((v) => ({ ...v, _configIndex: 0 }));
+      defaultSort =
+        list === "new"
+          ? "new"
+          : list === "changed-price" || list === "changed-limit" || list === "changed"
+            ? "changed"
+            : list === "no-limit"
+              ? "name"
+              : "burn";
+    } else {
+      sourceViews = [];
+      customIds.forEach((id, idx) => {
+        const view = viewsById.get(id);
+        if (view) sourceViews.push({ ...view, _configIndex: idx });
+        else warnings.push(`List "${list}" references unknown model "${id}"`);
+      });
+      defaultSort = "config";
+    }
+
+    // Attach change metadata before sorting by "changed".
+    const rows = [];
+    const missing = [];
+    if (!isBuiltin && customIds) {
+      customIds.forEach((id, idx) => {
+        if (!viewsById.has(id)) missing.push({ id, idx });
+      });
+    }
+
+    const sort = section.sort ?? defaultSort;
+    const sorted = sortViews(sourceViews, sort, history, { nowMs, withinDays }).map((view) =>
+      rowFromView(view, { config, now: nowMs, withinDays, history, list })
+    );
+
+    const merged = [...sorted];
+    if (missing.length > 0) {
+      for (const item of missing) {
+        const row = missingRow(item.id, config);
+        row._configIndex = item.idx;
+        merged.push(row);
+      }
+      if (sort === "config") merged.sort((a, b) => (a._configIndex ?? 0) - (b._configIndex ?? 0));
+    }
+
+    const limit = section.limit;
+    const truncated = typeof limit === "number" && merged.length > limit;
+    const finalRows = truncated ? merged.slice(0, limit) : merged;
+    const title = section.title || BUILTIN_TITLES[list] || list;
+    const showEmpty = section.showEmpty === true;
+
+    if (finalRows.length > 0 || showEmpty) {
+      sections.push({
+        key: `${index}:${list}`,
+        index,
+        list,
+        title,
+        builtin: isBuiltin,
+        collapsed: section.collapsed === true,
+        rows: finalRows,
+        hiddenCount: truncated ? merged.length - limit : 0,
+      });
+      totalRows += finalRows.length;
+    }
+  });
+
+  const activeView = views.find((v) => v.isActive) || null;
+  return {
+    sections,
+    warnings,
+    baselineId: metrics.baselineId,
+    baselineBurn: metrics.baselineBurn,
+    counts: {
+      total: visibleViews.length,
+      noLimit: visibleViews.filter((v) => v.noLimit).length,
+      new: visibleViews.filter((v) => v.isNew).length,
+      rows: totalRows,
+    },
+    active: activeView
+      ? { id: activeView.id, name: activeView.name, limitText: activeView.limitText, multText: activeView.multText }
+      : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Misc helpers used by the TUI
+// ---------------------------------------------------------------------------
+
+export function readStoreValue(value) {
+  return typeof value === "function" ? value() : value;
+}
+
+export function isoOrNow(value) {
+  const ms = toMs(value);
+  return new Date(ms).toISOString();
+}

@@ -1,0 +1,398 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  applyFetch,
+  buildSections,
+  computeMetrics,
+  defaultState,
+  finalizeViews,
+  formatMultiplier,
+  formatLimit,
+  formatPrice,
+  isNewModel,
+  normalizeApiModels,
+  normalizeConfig,
+  normalizeModel,
+  parseJsonc,
+  parseState,
+  pruneHistory,
+  resolveConfigPath,
+  resolveDataDir,
+  DEFAULT_CONFIG,
+} from "../src/core.js";
+
+const NOW = Date.parse("2026-12-25T10:00:00Z");
+
+function rawModel(overrides = {}) {
+  const id = overrides.id ?? "test-model";
+  const input = overrides.input ?? 0.15;
+  const output = overrides.output ?? 0.6;
+  const limit = overrides.limit === undefined ? 100 : overrides.limit;
+  const releaseDate = overrides.release_date ?? "2026-08-14";
+  const monthly = limit === null ? undefined : { go: limit, "go-plus": limit * 2, "go-teams": limit + 5 };
+  return {
+    id,
+    name: overrides.name ?? id,
+    type: overrides.type ?? "chat",
+    release_date: releaseDate,
+    last_updated: releaseDate,
+    limit: { context: overrides.context ?? 200000, output: 32000 },
+    cost: {
+      text: {
+        input: { price: input, cache: { read: 0.01 } },
+        output: { price: output },
+      },
+    },
+    go: {
+      monthly_usage: monthly,
+      featured: overrides.featured ?? false,
+      zdr: true,
+      training: false,
+    },
+    ...overrides.extra,
+  };
+}
+
+const RAW_MODELS = [
+  rawModel({ id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", input: 0.15, output: 0.6, limit: 100, release_date: "2026-12-14" }),
+  rawModel({ id: "glm-5.3", name: "GLM-5.3", input: 1.4, output: 4.4, limit: 200, release_date: "2026-08-14" }),
+  rawModel({ id: "gpt-6-luna", name: "GPT-6 Luna", input: 0.1, output: 0.5, limit: 15, release_date: "2026-09-22" }),
+  rawModel({ id: "hy4-flash", name: "Hy4 Flash", input: 0.07, output: 0.281, limit: 100, release_date: "2026-11-30" }),
+  rawModel({ id: "subq-savant-1.4", name: "SubQ Savant 1.4", input: 0.1, output: 0.5, limit: 30, release_date: "2026-12-22" }),
+  rawModel({ id: "subq-savant-1.5", name: "SubQ Savant 1.5", input: 0.1, output: 0.5, limit: 30, release_date: "2026-12-22" }),
+  rawModel({ id: "beam-contributor", name: "Beam Contributor", input: 0, output: 0, limit: null, release_date: "2026-12-01" }),
+  rawModel({ id: "text-embedding-3-small", name: "Embedding", input: 0.001, output: 0, limit: 10, type: "embedding", release_date: "2024-01-25" }),
+];
+
+function models() {
+  return normalizeApiModels({ data: RAW_MODELS });
+}
+
+function baseConfig(overrides = {}) {
+  return normalizeConfig({ ...overrides }).config;
+}
+
+function initialState() {
+  return defaultState();
+}
+
+test("parseJsonc handles comments, URLs in strings and trailing commas", () => {
+  const text = `{
+    // line comment
+    "url": "https://example.com/a//b",
+    "note": "a /* not a comment */ b",
+    /* block
+       comment */
+    "arr": [1, 2, 3,],
+    "nested": { "ok": true, },
+  }`;
+  const parsed = parseJsonc(text);
+  assert.deepEqual(parsed, {
+    url: "https://example.com/a//b",
+    note: "a /* not a comment */ b",
+    arr: [1, 2, 3],
+    nested: { ok: true },
+  });
+});
+
+test("parseJsonc throws on broken JSON", () => {
+  assert.throws(() => parseJsonc("{ nope"));
+  assert.throws(() => parseJsonc('{"a": "unterminated'));
+});
+
+test("resolve paths respect XDG and explicit overrides", () => {
+  assert.equal(
+    resolveConfigPath({ XDG_CONFIG_HOME: "/x/cfg" }, "/home/u"),
+    "/x/cfg/opencode/go-models.jsonc"
+  );
+  assert.equal(resolveConfigPath({ OPENCODE_GO_MODELS_CONFIG: "/tmp/a.jsonc" }, "/home/u"), "/tmp/a.jsonc");
+  assert.equal(resolveDataDir({ XDG_DATA_HOME: "/x/data" }, "/home/u"), "/x/data/opencode/go-models");
+  assert.equal(resolveDataDir({ OPENCODE_GO_MODELS_DATA_DIR: "/tmp/d" }, "/home/u"), "/tmp/d");
+});
+
+test("normalizeConfig returns defaults and preserves section order", () => {
+  const { config, warnings } = normalizeConfig({});
+  assert.deepEqual(warnings, []);
+  assert.equal(config.plan, "go");
+  assert.equal(config.baseline, "min");
+  assert.equal(config.new.withinDays, 14);
+  assert.equal(config.history.changedWithinDays, 14);
+  assert.deepEqual(
+    config.sections.map((s) => s.list),
+    ["new", "changed-price", "changed-limit", "no-limit", "all"]
+  );
+
+  const custom = normalizeConfig({
+    sections: [
+      { list: "ulubione", title: "Favorites" },
+      { list: "new" },
+      "no-limit",
+    ],
+    lists: { ulubione: ["glm-5.3", "deepseek-v4.1-flash", "glm-5.3"] },
+  });
+  assert.deepEqual(custom.warnings, []);
+  assert.deepEqual(custom.config.lists.ulubione, ["glm-5.3", "deepseek-v4.1-flash"]);
+  assert.deepEqual(
+    custom.config.sections.map((s) => [s.list, s.title]),
+    [
+      ["ulubione", "Favorites"],
+      ["new", "New"],
+      ["no-limit", "No limit"],
+    ]
+  );
+});
+
+test("normalizeConfig validates values and reports warnings", () => {
+  const { config, warnings } = normalizeConfig({
+    plan: "pro",
+    refreshMinutes: 0,
+    showTypes: [],
+    new: { withinDays: -1 },
+    outputWeight: "x",
+    columns: ["limit", "name", "limit", "bogus"],
+    colors: { goodUpTo: 9, warnUpTo: 2, good: 123 },
+    history: { retentionDays: 0, maxEntries: 0 },
+    alerts: { toastOnLimitChange: "yes" },
+    lists: { new: ["x"], bad: "nope", empty: [1, "glm-5.3"] },
+    sections: [{ list: "missing" }, { list: "all", sort: "bogus", limit: 0, collapsed: "yes" }],
+  });
+  assert.equal(config.plan, "go");
+  assert.equal(config.refreshMinutes, 30);
+  assert.deepEqual(config.showTypes, ["chat"]);
+  assert.equal(config.new.withinDays, 14);
+  assert.equal(config.outputWeight, 0.3);
+  assert.deepEqual(config.columns, ["limit", "name"]);
+  assert.equal(config.colors.goodUpTo, 2);
+  assert.equal(config.colors.warnUpTo, 9);
+  assert.equal(config.colors.good, "success");
+  assert.equal(config.history.retentionDays, 90);
+  assert.equal(config.history.maxEntries, 1000);
+  assert.equal(config.alerts.toastOnLimitChange, true);
+  assert.deepEqual(config.lists, { empty: ["glm-5.3"] });
+  assert.deepEqual(config.sections, [{ list: "all", title: "All" }]);
+  assert.ok(warnings.some((w) => w.includes("Unknown plan")));
+  assert.ok(warnings.some((w) => w.includes("conflicts with a built-in list")));
+  assert.ok(warnings.some((w) => w.includes("unknown list")));
+});
+
+test("normalizeApiModels rejects malformed payloads and skips broken entries", () => {
+  assert.throws(() => normalizeApiModels({ nope: [] }), /Unexpected models API response/);
+  assert.throws(() => normalizeApiModels({ data: [] }), /no usable models/);
+  const [model] = normalizeApiModels({
+    data: [rawModel({ id: "ok", limit: 60 }), { name: "no id" }, null],
+  });
+  assert.equal(model.id, "ok");
+  assert.equal(model.monthlyUsage.go, 60);
+  assert.equal(model.price.input, 0.15);
+});
+
+test("computeMetrics with baseline min and explicit model", () => {
+  const list = models();
+  const min = computeMetrics(list, baseConfig());
+  assert.equal(min.baselineId, "hy4-flash");
+  assert.ok(min.baselineBurn > 0);
+
+  const minViews = finalizeViews(min, baseConfig(), { now: NOW });
+  const byId = Object.fromEntries(minViews.map((v) => [v.id, v]));
+  assert.equal(byId["hy4-flash"].multValue, 1);
+  assert.equal(byId["hy4-flash"].multText, "1.0x");
+  assert.ok(byId["deepseek-v4.1-flash"].multValue > 1);
+  assert.equal(byId["beam-contributor"].noLimit, true);
+  assert.equal(byId["beam-contributor"].multText, "0.0x");
+  assert.equal(byId["beam-contributor"].limitText, "free");
+  assert.equal(byId["beam-contributor"].colorClass, "muted");
+
+  const deepseek = baseConfig({ baseline: "deepseek-v4.1-flash" });
+  const explicit = finalizeViews(computeMetrics(list, deepseek), deepseek, { now: NOW });
+  const exp = Object.fromEntries(explicit.map((v) => [v.id, v]));
+  assert.equal(exp["deepseek-v4.1-flash"].multText, "1.0x");
+  assert.equal(exp["hy4-flash"].multText, "0.5x");
+  assert.equal(exp["glm-5.3"].multText, "4.1x");
+  assert.equal(exp["gpt-6-luna"].multText, "5.1x");
+  assert.equal(exp["glm-5.3"].colorClass, "warning");
+  assert.equal(exp["hy4-flash"].colorClass, "good");
+});
+
+test("missing baseline falls back to min; unknown price or limit becomes ?", () => {
+  const list = [
+    rawModel({ id: "a", input: 1, output: 1, limit: 100 }),
+    rawModel({ id: "b", input: 2, output: 2, limit: 100 }),
+    rawModel({ id: "unknown-price", input: null, output: null, limit: 100, extra: { cost: {} } }),
+  ];
+  const normalized = normalizeApiModels({ data: list });
+  const cfg = baseConfig({ baseline: "does-not-exist" });
+  const metrics = computeMetrics(normalized, cfg);
+  assert.equal(metrics.baselineId, "a");
+  const views = Object.fromEntries(finalizeViews(metrics, cfg, { now: NOW }).map((v) => [v.id, v]));
+  assert.equal(views.a.multText, "1.0x");
+  assert.equal(views.b.multText, "2.0x");
+  assert.equal(views["unknown-price"].multText, "?");
+  assert.equal(views["unknown-price"].colorClass, "muted");
+});
+
+test("new models use release_date, not an explicit new flag", () => {
+  const cfg = baseConfig();
+  const list = models();
+  const byId = Object.fromEntries(list.map((m) => [m.id, m]));
+  assert.equal(isNewModel(byId["deepseek-v4.1-flash"], cfg, NOW), true);
+  assert.equal(isNewModel(byId["subq-savant-1.4"], cfg, NOW), true);
+  assert.equal(isNewModel(byId["subq-savant-1.5"], cfg, NOW), true);
+  assert.equal(isNewModel(byId["hy4-flash"], cfg, NOW), false);
+  assert.equal(isNewModel(byId["glm-5.3"], cfg, NOW), false);
+  assert.equal(isNewModel(byId["deepseek-v4.1-flash"], baseConfig({ new: { withinDays: 5 } }), NOW), false);
+  assert.equal(isNewModel(byId["deepseek-v4.1-flash"], baseConfig({ new: { withinDays: 0 } }), NOW), false);
+});
+
+test("applyFetch initial snapshot records no history and stores firstSeen", () => {
+  const first = applyFetch({ state: initialState(), models: models(), config: baseConfig(), now: NOW });
+  assert.equal(first.isInitial, true);
+  assert.deepEqual(first.entries, []);
+  assert.equal(first.state.initialized, true);
+  assert.equal(first.state.lastSuccessAt, new Date(NOW).toISOString());
+  assert.ok(first.state.firstSeen["glm-5.3"]);
+  assert.deepEqual(first.state.history, []);
+
+  // Parsing serialized state round-trips cleanly.
+  const parsed = parseState(JSON.stringify(first.state));
+  assert.equal(parsed.initialized, true);
+  assert.equal(Object.keys(parsed.models).length, RAW_MODELS.length);
+});
+
+test("applyFetch detects limit, price, added and removed changes and prunes history", () => {
+  const cfg = baseConfig();
+  const first = applyFetch({ state: initialState(), models: models(), config: cfg, now: NOW });
+
+  const raw2 = JSON.parse(JSON.stringify(RAW_MODELS));
+  const glm = raw2.find((m) => m.id === "glm-5.3");
+  glm.go.monthly_usage.go = 15;
+  const ds = raw2.find((m) => m.id === "deepseek-v4.1-flash");
+  ds.cost.text.input.price = 0.2;
+  raw2.push(rawModel({ id: "fresh-model", name: "Fresh Model", release_date: "2026-12-24" }));
+  const withoutBeam = raw2.filter((m) => m.id !== "beam-contributor");
+
+  const second = applyFetch({
+    state: first.state,
+    models: normalizeApiModels({ data: withoutBeam }),
+    config: cfg,
+    now: NOW + 60000,
+  });
+  assert.equal(second.isInitial, false);
+  const byKey = new Map(second.entries.map((e) => [`${e.kind}:${e.id}:${e.field}`, e]));
+  assert.equal(byKey.get("limit:glm-5.3:go").old, 200);
+  assert.equal(byKey.get("limit:glm-5.3:go").new, 15);
+  assert.equal(byKey.get("limit:glm-5.3:go").direction, "down");
+  assert.equal(byKey.get("price:deepseek-v4.1-flash:input").old, 0.15);
+  assert.equal(byKey.get("price:deepseek-v4.1-flash:input").new, 0.2);
+  assert.equal(byKey.get("price:deepseek-v4.1-flash:input").direction, "up");
+  assert.equal(byKey.get("added:fresh-model:null").kind, "added");
+  assert.equal(byKey.get("removed:beam-contributor:null").kind, "removed");
+  assert.equal(second.state.firstSeen["fresh-model"], new Date(NOW + 60000).toISOString());
+  assert.equal(second.state.firstSeen["beam-contributor"], undefined);
+  assert.equal(second.state.history.length, second.entries.length);
+
+  const oldHistory = [{ at: new Date(NOW - 100 * 86400000).toISOString(), kind: "price", id: "x", field: "input", old: 1, new: 2, direction: "up" }];
+  const pruned = pruneHistory([...oldHistory, ...second.state.history], cfg, NOW + 60000);
+  assert.equal(pruned.some((e) => e.id === "x"), false);
+  assert.equal(pruned.length, second.state.history.length);
+});
+
+test("buildSections builds ordered sections, built-ins, custom lists and markers", () => {
+  const cfg = baseConfig({
+    baseline: "deepseek-v4.1-flash",
+    lists: {
+      favorites: ["glm-5.3", "deepseek-v4.1-flash", "missing-id"],
+    },
+    sections: [
+      { list: "favorites", title: "Favorites" },
+      { list: "new" },
+      { list: "changed-price", title: "Price changed" },
+      { list: "changed-limit", title: "Limit changed" },
+      { list: "no-limit" },
+      { list: "all", limit: 3, collapsed: true },
+    ],
+  });
+  const first = applyFetch({ state: initialState(), models: models(), config: cfg, now: NOW });
+
+  const raw2 = JSON.parse(JSON.stringify(RAW_MODELS));
+  raw2.find((m) => m.id === "glm-5.3").go.monthly_usage.go = 15;
+  raw2.find((m) => m.id === "gpt-6-luna").cost.text.input.price = 0.2;
+  const second = applyFetch({
+    state: first.state,
+    models: normalizeApiModels({ data: raw2 }),
+    config: cfg,
+    now: NOW + 60000,
+  });
+
+  const built = buildSections({
+    state: second.state,
+    config: cfg,
+    activeModel: { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" },
+    now: NOW + 60000,
+  });
+
+  assert.deepEqual(
+    built.sections.map((s) => [s.list, s.title]),
+    [
+      ["favorites", "Favorites"],
+      ["new", "New"],
+      ["changed-price", "Price changed"],
+      ["changed-limit", "Limit changed"],
+      ["no-limit", "No limit"],
+      ["all", "All"],
+    ]
+  );
+
+  const favorites = built.sections[0];
+  assert.deepEqual(favorites.rows.map((r) => r.id), ["glm-5.3", "deepseek-v4.1-flash", "missing-id"]);
+  assert.equal(favorites.rows[0].change.direction, "down");
+  assert.equal(favorites.rows[0].change.tone, "bad");
+  assert.equal(favorites.rows[1].active, true);
+  assert.equal(favorites.rows[2].missing, true);
+  assert.equal(favorites.rows[2].name, "? missing-id");
+
+  const newSection = built.sections[1];
+  assert.deepEqual(newSection.rows.map((r) => r.id).sort(), ["deepseek-v4.1-flash", "subq-savant-1.4", "subq-savant-1.5"]);
+
+  const priceSection = built.sections[2];
+  assert.deepEqual(priceSection.rows.map((r) => r.id), ["gpt-6-luna"]);
+  assert.equal(priceSection.rows[0].change.kind, "price");
+  assert.equal(priceSection.rows[0].change.direction, "up");
+  assert.equal(priceSection.rows[0].change.tone, "bad");
+
+  const limitSection = built.sections[3];
+  assert.deepEqual(limitSection.rows.map((r) => r.id), ["glm-5.3"]);
+  assert.equal(limitSection.rows[0].change.kind, "limit");
+  assert.equal(limitSection.rows[0].change.direction, "down");
+
+  const noLimit = built.sections[4];
+  assert.deepEqual(noLimit.rows.map((r) => r.id), ["beam-contributor"]);
+
+  const all = built.sections[5];
+  assert.equal(all.collapsed, true);
+  assert.equal(all.rows.length, 3);
+  assert.equal(all.hiddenCount, 4); // 7 chat models, 3 shown
+  assert.equal(built.counts.total, 7);
+  assert.equal(built.counts.noLimit, 1);
+  assert.equal(built.counts.new, 3);
+  assert.equal(built.active.id, "deepseek-v4.1-flash");
+});
+
+test("formatters", () => {
+  assert.equal(formatMultiplier(0), "0.0x");
+  assert.equal(formatMultiplier(1), "1.0x");
+  assert.equal(formatMultiplier(4.12), "4.1x");
+  assert.equal(formatMultiplier(12.6), "13x");
+  assert.equal(formatMultiplier(null), "?");
+  assert.equal(formatLimit(100), "$100");
+  assert.equal(formatLimit(1000), "$1,000");
+  assert.equal(formatLimit(15.5), "$15.5");
+  assert.equal(formatLimit(null), "?");
+  const m = normalizeModel(rawModel({ id: "p", input: 0.15, output: 0.6 }));
+  assert.equal(formatPrice(m), "$0.15/$0.6");
+});
+
+test("DEFAULT_CONFIG is stable for fresh installs", () => {
+  assert.equal(DEFAULT_CONFIG.baseline, "min");
+  assert.equal(DEFAULT_CONFIG.plan, "go");
+  assert.deepEqual(DEFAULT_CONFIG.columns, ["mult", "name", "limit"]);
+});

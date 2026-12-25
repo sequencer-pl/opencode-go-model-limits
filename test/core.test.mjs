@@ -26,6 +26,7 @@ import {
   resolveConfigPath,
   resolveDataDir,
   setConfigValue,
+  toggleModelInList,
   multiplierColorSpec,
   truncateModelName,
   DEFAULT_CONFIG,
@@ -753,9 +754,29 @@ test("config edits preserve comments and reset removes overrides", () => {
   }
 });
 
+test("favoritesList config and toggleModelInList", () => {
+  assert.equal(normalizeConfig({}).config.favoritesList, "favorites");
+  const custom = normalizeConfig({ favoritesList: "ulubione" });
+  assert.deepEqual(custom.warnings, []);
+  assert.equal(custom.config.favoritesList, "ulubione");
+  const builtin = normalizeConfig({ favoritesList: "all" });
+  assert.equal(builtin.config.favoritesList, "favorites");
+  assert.ok(builtin.warnings.some((w) => w.includes("built-in list")));
+  const invalid = normalizeConfig({ favoritesList: 42 });
+  assert.equal(invalid.config.favoritesList, "favorites");
+  assert.ok(invalid.warnings.some((w) => w.includes("favoritesList")));
+
+  assert.deepEqual(toggleModelInList(undefined, "glm-5.3"), ["glm-5.3"]);
+  assert.deepEqual(toggleModelInList([], "glm-5.3"), ["glm-5.3"]);
+  assert.deepEqual(toggleModelInList(["glm-5.3"], "glm-5.3"), []);
+  assert.deepEqual(toggleModelInList(["glm-5.3", "gpt-6-luna"], "hy4-flash"), ["glm-5.3", "gpt-6-luna", "hy4-flash"]);
+  assert.deepEqual(toggleModelInList(["glm-5.3", "gpt-6-luna"], "glm-5.3"), ["gpt-6-luna"]);
+});
+
 test("DEFAULT_CONFIG is stable for fresh installs", () => {
   assert.equal(DEFAULT_CONFIG.baseline, "min");
   assert.equal(DEFAULT_CONFIG.plan, "go");
+  assert.equal(DEFAULT_CONFIG.favoritesList, "favorites");
   assert.deepEqual(DEFAULT_CONFIG.columns, ["mult", "name", "limit"]);
   assert.deepEqual(DEFAULT_CONFIG.name, { maxChars: 24, truncate: "smart", activeBold: true });
   assert.equal(DEFAULT_CONFIG.icons.mode, "single");

@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyEdits, modify } from "jsonc-parser";
 
-export const PLUGIN_VERSION = "0.1.6";
+export const PLUGIN_VERSION = "0.1.7";
 export const API_URL = "https://opencode.ai/inference/go/v1/models";
 export const STATE_VERSION = 1;
 
@@ -78,6 +78,7 @@ export const DEFAULT_CONFIG = {
   outputWeight: 0.3,
   sections: DEFAULT_SECTIONS,
   lists: {},
+  favoritesList: "favorites",
   columns: ["mult", "name", "limit"],
   name: {
     maxChars: 24,
@@ -493,6 +494,21 @@ export function normalizeConfig(raw) {
       }
     } else {
       warnings.push("lists must be an object, using default");
+    }
+  }
+
+  if (source.favoritesList !== undefined) {
+    if (typeof source.favoritesList === "string" && source.favoritesList.trim()) {
+      const name = source.favoritesList.trim();
+      if (BUILTIN_LISTS.includes(name)) {
+        warnings.push(`favoritesList "${name}" is a built-in list; using default`);
+      } else if (name === "custom") {
+        warnings.push('favoritesList "custom" is reserved; using default');
+      } else {
+        config.favoritesList = name;
+      }
+    } else {
+      warnings.push("favoritesList must be a non-empty string, using default");
     }
   }
 
@@ -1518,6 +1534,11 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
 
 export function readStoreValue(value) {
   return typeof value === "function" ? value() : value;
+}
+
+export function toggleModelInList(ids, modelId) {
+  const current = Array.isArray(ids) ? ids : [];
+  return current.includes(modelId) ? current.filter((id) => id !== modelId) : [...current, modelId];
 }
 
 // Slash commands registered with `arguments: true` receive the raw prompt

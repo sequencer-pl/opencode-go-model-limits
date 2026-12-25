@@ -103,6 +103,7 @@ comments and trailing commas is fine). Every key is optional; defaults are shown
     // custom named lists; ids are OpenCode Go model ids
     // "favorites": ["deepseek-v4.1-flash", "glm-5.3"]
   },
+  "favoritesList": "favorites",   // custom list managed by /go-models favorite
   "columns": ["mult", "name", "limit"], // also: "price", "context"
   "name": {
     "maxChars": 24,                // 4..80 (legacy alias: top-level nameMaxChars)
@@ -283,7 +284,19 @@ Default sort: `burn` for `all` and `featured`, `new` for `new`, `changed` for th
 | `changed`       | Union of `changed-price` and `changed-limit`.                            |
 
 Custom lists live under `lists` and keep the order you write. An id that does not exist
-is shown as `⚠ ? id` instead of silently disappearing.
+is shown as `⚠ ? id` instead of silently disappearing. `favoritesList` names the custom
+list managed by the `/go-models favorite` picker (default `favorites`); it is created on
+first use if missing.
+
+### Favorites
+
+`/go-models favorite` opens a searchable model picker: entries marked `✓` are currently
+in the favorites list, selecting an entry toggles it and keeps the picker open for more
+changes. Esc closes it. `/go-models favorite <model-id>` toggles a single model directly.
+
+The same picker is available in Settings → Lists & sections → Custom lists → Models…
+for every custom list; use “Edit ids as text…” when you need bulk edits or custom order.
+The Favorites list itself can be switched in Settings → Lists & sections.
 
 ### How the multiplier is calculated
 
@@ -326,10 +339,12 @@ limit or price changes, the plugin shows a toast (configurable under `alerts`).
 ## Commands
 
 - `/go-models` (no arguments) — opens an action menu: Refresh now, Toggle sidebar
-  panel, Settings, Status, Help / usage.
+  panel, Manage favorites, Settings, Status, Help / usage.
 - `/go-models status` — summary toast: model counts, last refresh, config warnings.
 - `/go-models refresh` (alias `reload`) — reload config and fetch immediately.
 - `/go-models toggle` — show or hide the sidebar panel.
+- `/go-models favorite [model-id]` (aliases `fav`, `favorites`) — open the searchable
+  favorites picker, or toggle one model by id.
 - `/go-models settings` (alias `config`) — open the settings wizard.
 - `/go-models help` (aliases `?`, `-h`, `--help`) — list commands and the config path.
 - An unknown argument shows the usage line in a warning toast.
@@ -355,9 +370,10 @@ Categories:
 - **Colors & palettes** — palette preset, scale, range, custom stops, traffic
   thresholds, role colors.
 - **History & alerts** — changed window, retention, max entries, toast toggles.
-- **Lists & sections** — create/edit/rename/delete custom lists; edit section title,
-  list source, collapsed, expandable, row limit, sort, changed-window override,
-  show-empty; move sections up/down or delete them.
+- **Lists & sections** — choose the favorites list; create/edit/rename/delete custom
+  lists (searchable model picker or bulk text editor); edit section title, list source,
+  collapsed, expandable, row limit, sort, changed-window override, show-empty; move
+  sections up/down or delete them.
 - **Reset to defaults** — removes all overrides while keeping comments.
 - **Show config path** — toast with the active config file location.
 

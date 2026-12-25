@@ -19,6 +19,7 @@ import {
   resolveStatePath,
   saveState,
   setConfigValue,
+  toggleModelInList,
   VALID_COLUMNS,
   VALID_ICON_MODES,
   ICON_KEYS,
@@ -588,7 +589,7 @@ const setup = async (context: TuiV2Context) => {
     return parts.join(" · ");
   };
 
-  const USAGE = "/go-models [status | refresh | toggle | settings | help]";
+  const USAGE = "/go-models [status | refresh | toggle | favorite [id] | settings | help]";
 
   const showHelp = () => {
     const lines = [
@@ -596,6 +597,7 @@ const setup = async (context: TuiV2Context) => {
       "/go-models status — model counts, last refresh, config warnings",
       "/go-models refresh — reload config and fetch the catalog now",
       "/go-models toggle — show or hide the sidebar panel",
+      "/go-models favorite [model-id] — open the favorites picker or toggle one model",
       "/go-models settings — open the settings wizard",
       "/go-models help — this help",
       `Config: ${resolveConfigPath()}`,
@@ -735,6 +737,65 @@ const setup = async (context: TuiV2Context) => {
       .split(/[,\s]+/)
       .map((part) => part.trim())
       .filter(Boolean);
+
+  const favoritesListName = () => config().favoritesList || "favorites";
+
+  const toggleListModel = (listName: string, modelId: string, announce = true) => {
+    const current = config().lists?.[listName] ?? [];
+    const nextIds = toggleModelInList(current, modelId);
+    try {
+      const loaded = setConfigValue(resolveConfigPath(), ["lists", listName], nextIds);
+      reloadConfigSignals(loaded);
+      if (announce) {
+        const added = nextIds.includes(modelId);
+        showToast(`${added ? "Added" : "Removed"} ${modelId} ${added ? "to" : "from"} ${listName}`, "success");
+      }
+      return nextIds.includes(modelId);
+    } catch (err: any) {
+      showToast(`Config save failed: ${err?.message ?? String(err)}`, "error");
+      return undefined;
+    }
+  };
+
+  const openListPicker = async (listName: string) => {
+    const d = getDialog();
+    if (!d || typeof d.select !== "function") {
+      showToast("Model picker is not available in this host", "warning");
+      return;
+    }
+    while (true) {
+      const selected = new Set(config().lists?.[listName] ?? []);
+      const models = Object.values(state().models ?? {}).sort((a: any, b: any) =>
+        String(a.name ?? a.id).localeCompare(String(b.name ?? b.id))
+      );
+      if (models.length === 0) {
+        showToast("No model catalog loaded yet; run /go-models refresh", "warning");
+        return;
+      }
+      const options = models.map((m: any) => ({
+        title: `${selected.has(m.id) ? "✓" : " "} ${m.id}`,
+        value: m.id,
+        description: `${m.name}${m.type && m.type !== "chat" ? ` · ${m.type}` : ""}`,
+      }));
+      const choice = await d.select<string>({
+        title: `${listName} — ${selected.size} selected`,
+        placeholder: "Search models… (Esc to close)",
+        options,
+        search: (query: string, opts: any[]) => {
+          const q = String(query ?? "").trim().toLowerCase();
+          if (!q) return opts;
+          return opts.filter(
+            (o) =>
+              String(o.title).toLowerCase().includes(q) ||
+              String(o.value).toLowerCase().includes(q) ||
+              String(o.description ?? "").toLowerCase().includes(q)
+          );
+        },
+      });
+      if (choice === undefined) return;
+      toggleListModel(listName, choice, false);
+    }
+  };
 
   const menuPlan = async () => {
     const d = getDialog();
@@ -1023,14 +1084,17 @@ const setup = async (context: TuiV2Context) => {
       const choice = await d.select({
         title: `Custom list: ${name}`,
         options: [
-          { title: `Models: ${ids.length}`, value: "models", description: ids.join(", ") || "(empty)" },
+          { title: `Models: ${ids.length}`, value: "picker", description: "Toggle models in a searchable picker" },
+          { title: "Edit ids as text…", value: "text", description: ids.join(", ") || "(empty)" },
           { title: "Rename list", value: "rename", description: "Change the list name" },
           { title: "Delete list", value: "delete", description: "Remove this custom list" },
           { title: "← Back", value: "__back" },
         ],
       });
       if (!choice || choice === "__back") return;
-      if (choice === "models") {
+      if (choice === "picker") {
+        await openListPicker(name);
+      } else if (choice === "text") {
         const v = await promptText({
           title: `Models in "${name}"`,
           description: "Comma or space separated OpenCode Go model ids (empty allowed)",
@@ -1206,6 +1270,7 @@ const setup = async (context: TuiV2Context) => {
       const choice = await d.select({
         title: "Settings — Lists & sections",
         options: [
+          { title: `Favorites list: ${c.favoritesList}`, value: "__favorites", description: "Custom list managed by /go-models favorite" },
           { title: `Custom lists (${Object.keys(c.lists).length})`, value: "__lists", description: "Create, edit, rename or delete custom model lists" },
           ...c.sections.map((s: any, index: number) => ({
             title: `${index + 1}. ${s.title}`,
@@ -1216,7 +1281,38 @@ const setup = async (context: TuiV2Context) => {
         ],
       });
       if (!choice || choice === "__back") return;
-      if (choice === "__lists") await menuLists();
+      if (choice === "__favorites") {
+        const names = Object.keys(c.lists);
+        const options: { title: string; value: string; description?: string }[] = names.map((name) => ({
+          title: name,
+          value: name,
+          description: `${c.lists[name]?.length ?? 0} models`,
+        }));
+        if (!names.includes(c.favoritesList)) {
+          options.unshift({ title: c.favoritesList, value: c.favoritesList, description: "Current (not created yet)" });
+        }
+        options.push({ title: "+ New list name…", value: "__new", description: "Create a new custom list for favorites" });
+        const v = await chooseValue("Favorites list", options, c.favoritesList);
+        if (!v) continue;
+        if (v === "__new") {
+          const name = await promptText({
+            title: "New favorites list name",
+            validate: (text) => {
+              if (BUILTIN_LISTS.includes(text)) return `"${text}" is a built-in list name`;
+              if (Object.prototype.hasOwnProperty.call(c.lists, text)) return `List "${text}" already exists`;
+              return true;
+            },
+          });
+          if (name === undefined) continue;
+          saveConfigPath(["lists", name], [], "New favorites list");
+          saveConfigPath(["favoritesList"], name, "Favorites list");
+        } else {
+          saveConfigPath(["favoritesList"], v, "Favorites list");
+          if (!Object.prototype.hasOwnProperty.call(c.lists, v)) {
+            saveConfigPath(["lists", v], [], "Empty favorites list");
+          }
+        }
+      } else if (choice === "__lists") await menuLists();
       else if (String(choice).startsWith("section:")) await openSectionEditor(Number(String(choice).slice("section:".length)));
     }
   };
@@ -1290,6 +1386,11 @@ const setup = async (context: TuiV2Context) => {
           description: store().visible !== false ? "Hide the sidebar panel" : "Show the sidebar panel",
         },
         {
+          title: `Manage favorites (${favoritesListName()})`,
+          value: "favorite",
+          description: "Toggle favorite models with a searchable picker",
+        },
+        {
           title: "Settings…",
           value: "settings",
           description: "Edit plan, display, icons, colors, history, lists and sections",
@@ -1308,6 +1409,7 @@ const setup = async (context: TuiV2Context) => {
     });
     if (choice === "refresh") await manualRefresh();
     else if (choice === "toggle") toggleVisible();
+    else if (choice === "favorite") await openListPicker(favoritesListName());
     else if (choice === "settings") await openSettings();
     else if (choice === "status") showToast(statusMessage(), "info");
     else if (choice === "help") showHelp();
@@ -1317,6 +1419,24 @@ const setup = async (context: TuiV2Context) => {
     const arg = parseCommandInput(input);
     if (arg === "" || arg === "menu") {
       await openMenu();
+      return;
+    }
+    const parts = arg.split(/\s+/).filter(Boolean);
+    const command = parts[0] ?? "";
+    const target = parts.slice(1).join(" ");
+    if (command === "favorite" || command === "favorites" || command === "fav") {
+      const listName = favoritesListName();
+      if (!target) {
+        await openListPicker(listName);
+        return;
+      }
+      const models = Object.values(state().models ?? {});
+      const match = models.find((m: any) => String(m.id).toLowerCase() === target.toLowerCase());
+      if (!match) {
+        showToast(`Unknown model id "${target}". Try /go-models favorite for the picker.`, "warning");
+        return;
+      }
+      toggleListModel(listName, match.id, true);
       return;
     }
     if (arg === "refresh" || arg === "reload") {
@@ -1348,7 +1468,7 @@ const setup = async (context: TuiV2Context) => {
       {
         id: "go-model-limits.command",
         title: "Go Models",
-        description: "Open menu; arguments: status | refresh | toggle | settings | help",
+        description: "Open menu; arguments: status | refresh | toggle | favorite [id] | settings | help",
         group: "Go Models",
         slash: { name: "go-models", arguments: true as const },
         run: runSlash,

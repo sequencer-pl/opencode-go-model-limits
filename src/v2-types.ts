@@ -33,6 +33,10 @@ export type TuiV2Context = {
         placeholder?: string;
         current?: T;
         options: readonly { title: string; value: T; description?: string; footer?: string }[];
+        search?: (
+          query: string,
+          options: readonly { title: string; value: T; description?: string; footer?: string }[]
+        ) => readonly { title: string; value: T; description?: string; footer?: string }[];
       }) => Promise<T | undefined>;
       prompt: (options: {
         title: string;

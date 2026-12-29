@@ -28,7 +28,7 @@
     <text x="250" y="286" fill="#8d98a8">changes 14d · keep 90d · toasts on</text>
 
     <text x="38" y="320" fill="#e8edf4">Lists &amp; sections</text>
-    <text x="250" y="320" fill="#8d98a8">6 sections · 1 custom list · favorites: ulubione</text>
+    <text x="250" y="320" fill="#8d98a8">6 sections · 1 custom list · favorites list: favorites</text>
 
     <line x1="28" y1="340" x2="832" y2="340" stroke="#232b38"/>
 
@@ -36,7 +36,7 @@
     <text x="250" y="370" fill="#8d98a8">Remove all overrides from the config file (comments are kept)</text>
 
     <text x="38" y="404" fill="#e8edf4">Show config path</text>
-    <text x="250" y="404" fill="#8d98a8">/home/sequencer/.config/opencode/go-models.jsonc</text>
+    <text x="250" y="404" fill="#8d98a8">~/.config/opencode/go-models.jsonc</text>
 
     <text x="38" y="438" fill="#e8edf4">← Close</text>
     <text x="250" y="438" fill="#8d98a8">close the settings wizard</text>

@@ -9,7 +9,7 @@
     <line x1="24" y1="58" x2="496" y2="58" stroke="#232b38"/>
 
     <!-- Favorites -->
-    <text x="26" y="86" fill="#9aa7b8" font-weight="700">▼ ULUBIONE</text>
+    <text x="26" y="86" fill="#9aa7b8" font-weight="700">▼ FAVORITES</text>
     <text x="494" y="86" text-anchor="end" fill="#667386">6</text>
 
     <text x="34" y="112" fill="#5b9cf6" font-weight="700">↯</text>
@@ -38,8 +38,8 @@
     <text x="494" y="232" text-anchor="end" fill="#c3cbd7">$15</text>
 
     <!-- New -->
-    <text x="26" y="270" fill="#9aa7b8" font-weight="700">▼ NOWE</text>
-    <text x="494" y="270" text-anchor="end" fill="#667386">8</text>
+    <text x="26" y="270" fill="#9aa7b8" font-weight="700">▼ NEW</text>
+    <text x="494" y="270" text-anchor="end" fill="#667386">6</text>
 
     <text x="34" y="296" fill="#7cc4fa">✦</text>
     <text x="56" y="296" fill="#e7e996">6.7x</text>
@@ -72,7 +72,7 @@
     <text x="494" y="416" text-anchor="end" fill="#c3cbd7">$60</text>
 
     <!-- No limit -->
-    <text x="26" y="454" fill="#9aa7b8" font-weight="700">▼ BEZ LIMITU</text>
+    <text x="26" y="454" fill="#9aa7b8" font-weight="700">▼ NO LIMIT</text>
     <text x="494" y="454" text-anchor="end" fill="#667386">2</text>
 
     <text x="34" y="480" fill="#667386">∞</text>
@@ -86,7 +86,7 @@
     <text x="494" y="504" text-anchor="end" fill="#667386">free</text>
 
     <!-- All collapsed -->
-    <text x="26" y="542" fill="#9aa7b8" font-weight="700">▶ WSZYSTKIE</text>
+    <text x="26" y="542" fill="#9aa7b8" font-weight="700">▶ ALL</text>
     <text x="494" y="542" text-anchor="end" fill="#667386">34</text>
 
     <line x1="24" y1="562" x2="496" y2="562" stroke="#232b38"/>

@@ -45,6 +45,7 @@ export const DEFAULT_ICON_GLYPHS = {
   missing: "⚠",
 };
 export const BUILTIN_LISTS = [
+  "active",
   "all",
   "new",
   "no-limit",
@@ -55,6 +56,7 @@ export const BUILTIN_LISTS = [
 ];
 
 export const BUILTIN_TITLES = {
+  active: "Active",
   all: "All",
   new: "New",
   "no-limit": "No limit",
@@ -65,6 +67,7 @@ export const BUILTIN_TITLES = {
 };
 
 export const DEFAULT_SECTIONS = [
+  { list: "active", title: "Active" },
   { list: "new", title: "New" },
   { list: "changed-price", title: "Price changed" },
   { list: "changed-limit", title: "Limit changed" },
@@ -654,6 +657,26 @@ export function normalizeConfig(raw) {
         if (rawEntry.expandable !== undefined) {
           if (typeof rawEntry.expandable === "boolean") section.expandable = rawEntry.expandable;
           else warnings.push(`sections[${index}].expandable must be a boolean`);
+        }
+        if (rawEntry.highlightActive !== undefined) {
+          if (typeof rawEntry.highlightActive === "boolean") section.highlightActive = rawEntry.highlightActive;
+          else warnings.push(`sections[${index}].highlightActive must be a boolean`);
+        }
+        if (rawEntry.iconPriority !== undefined) {
+          if (!Array.isArray(rawEntry.iconPriority)) {
+            warnings.push(`sections[${index}].iconPriority must be an array`);
+          } else {
+            const clean = [];
+            for (const key of rawEntry.iconPriority) {
+              if (ICON_KEYS.includes(key)) {
+                if (!clean.includes(key)) clean.push(key);
+              } else {
+                warnings.push(`sections[${index}].iconPriority unknown icon key "${key}" ignored`);
+              }
+            }
+            if (clean.length === 0) warnings.push(`sections[${index}].iconPriority is empty, using section default`);
+            else section.iconPriority = clean;
+          }
         }
         sections.push(section);
       });
@@ -1588,10 +1611,28 @@ function sortViews(views, sort, history, { nowMs, withinDays }) {
   return list;
 }
 
-function buildRowIcons(flags, config) {
+function changedList(list) {
+  return list === "changed-price" || list === "changed-limit" || list === "changed";
+}
+
+// Changed-* sections should always reveal the direction of the recorded change,
+// so the change glyph is promoted above new/active/peak unless the section
+// explicitly overrides its icon priority.
+function effectiveIconPriority(config, section, list) {
+  if (Array.isArray(section?.iconPriority)) return section.iconPriority;
+  const global = Array.isArray(config.icons?.priority) ? config.icons.priority : DEFAULT_ICON_PRIORITY;
+  if (!changedList(list) || !global.includes("changed")) return global;
+  return ["changed", ...global.filter((key) => key !== "changed")];
+}
+
+function buildRowIcons(flags, config, iconPriority = null) {
   const iconsConfig = config.icons ?? DEFAULT_CONFIG.icons;
   const glyphs = { ...DEFAULT_ICON_GLYPHS, ...(iconsConfig.glyphs ?? {}) };
-  const priority = Array.isArray(iconsConfig.priority) ? iconsConfig.priority : DEFAULT_ICON_PRIORITY;
+  const priority = Array.isArray(iconPriority)
+    ? iconPriority
+    : Array.isArray(iconsConfig.priority)
+      ? iconsConfig.priority
+      : DEFAULT_ICON_PRIORITY;
   const mode = iconsConfig.mode === "multiple" ? "multiple" : "single";
   const activePeakMode = iconsConfig.activePeak ?? "replace";
 
@@ -1635,16 +1676,17 @@ function buildRowIcons(flags, config) {
     return result;
   }
 
-  if (flags.active && flags.peakActive && activePeakMode === "replace") {
+  const first = ordered[0] ?? null;
+  if (flags.active && flags.peakActive && activePeakMode === "replace" && first?.key === "active") {
     return [applicable.get("peak")];
   }
-  if (flags.active && flags.peakActive && activePeakMode === "extra") {
+  if (flags.active && flags.peakActive && activePeakMode === "extra" && first?.key === "active") {
     return [applicable.get("active"), applicable.get("peak")];
   }
-  return ordered.slice(0, 1);
+  return first ? [first] : [];
 }
 
-function rowFromView(view, { config, now, withinDays, history, list }) {
+function rowFromView(view, { config, now, withinDays, history, list, iconPriority = null, highlightActive = true }) {
   const modelHistory = historyForModel(history, view.id);
   const latestAny = latestChange(modelHistory, now, withinDays, ["price", "limit"]);
   const latestPrice = latestChange(modelHistory, now, withinDays, ["price"]);
@@ -1668,30 +1710,38 @@ function rowFromView(view, { config, now, withinDays, history, list }) {
         tone: changeTone(change),
       }
     : null;
+  const limitChangeText =
+    changedList(list) && changeInfo?.kind === "limit"
+      ? `${formatChangeValue("limit", changeInfo.old)} » ${formatChangeValue("limit", changeInfo.new)}`
+      : null;
+  const activeHighlight = view.isActive && highlightActive;
   return {
     id: view.id,
     name: truncateModelName(view.name, config),
     fullName: view.name,
     type: view.type,
     active: view.isActive,
+    highlightActive: activeHighlight,
     isNew: view.isNew,
     noLimit: view.noLimit,
     peakActive: view.peakActive === true,
     icons: buildRowIcons(
       {
         missing: false,
-        active: view.isActive,
+        active: activeHighlight,
         isNew: view.isNew,
         noLimit: view.noLimit,
         peakActive: view.peakActive === true,
         change: changeInfo,
       },
-      config
+      config,
+      iconPriority
     ),
     multValue: view.multValue,
     multText: view.multText,
     limit: view.limit,
     limitText: view.limitText,
+    limitChangeText,
     priceText: view.priceText,
     contextText: view.contextText,
     colorClass: view.colorClass,
@@ -1702,20 +1752,22 @@ function rowFromView(view, { config, now, withinDays, history, list }) {
   };
 }
 
-function missingRow(id, config) {
+function missingRow(id, config, iconPriority = null) {
   return {
     id,
     name: truncateModelName(`? ${id}`, config),
     fullName: id,
     missing: true,
     active: false,
+    highlightActive: false,
     isNew: false,
     noLimit: false,
-    icons: buildRowIcons({ missing: true }, config),
+    icons: buildRowIcons({ missing: true }, config, iconPriority),
     multValue: null,
     multText: "?",
     limit: null,
     limitText: "?",
+    limitChangeText: null,
     priceText: "?",
     contextText: "?",
     colorClass: "muted",
@@ -1738,6 +1790,8 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
 
   const viewForBuiltinList = (list, sectionWithinDays) => {
     switch (list) {
+      case "active":
+        return visibleViews.filter((v) => v.isActive);
       case "all":
         return visibleViews.filter(() => true);
       case "new":
@@ -1812,14 +1866,24 @@ export function buildSections({ state, config, activeModel = null, now = Date.no
     }
 
     const sort = section.sort ?? defaultSort;
+    const iconPriority = effectiveIconPriority(config, section, list);
+    const highlightActive = section.highlightActive !== false;
     const sorted = sortViews(sourceViews, sort, history, { nowMs, withinDays }).map((view) =>
-      rowFromView(view, { config, now: nowMs, withinDays, history, list })
+      rowFromView(view, {
+        config,
+        now: nowMs,
+        withinDays,
+        history,
+        list,
+        iconPriority,
+        highlightActive,
+      })
     );
 
     const merged = [...sorted];
     if (missing.length > 0) {
       for (const item of missing) {
-        const row = missingRow(item.id, config);
+        const row = missingRow(item.id, config, iconPriority);
         row._configIndex = item.idx;
         merged.push(row);
       }

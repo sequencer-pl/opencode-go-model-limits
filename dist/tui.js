@@ -10,7 +10,7 @@ import { createElement as _$createElement } from "@opentui/solid";
 /** @jsxImportSource @opentui/solid */
 
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
-import { buildInsights, buildSections, BUILTIN_LISTS, clipText, deleteConfigValue, fetchGoModels, applyFetch, formatChangeValue, formatClock, formatDateTime, formatLimit, formatPriceValue, isValidColorString, loadConfig, loadState, parseCommandInput, readStoreValue, resetConfigFile, resolveConfigPath, resolveStatePath, saveState, setConfigValue, toggleModelInList, VALID_COLUMNS, VALID_ICON_MODES, ICON_KEYS, VALID_NAME_TRUNCATE, VALID_PALETTE_SCALES, VALID_PALETTES, VALID_PEAK_MODES, VALID_PLANS, VALID_SORTS } from "./core.js";
+import { buildInsights, buildSections, BUILTIN_LISTS, BUILTIN_TITLES, clipText, deleteConfigValue, fetchGoModels, applyFetch, formatChangeValue, formatClock, formatDateTime, formatLimit, formatPriceValue, isValidColorString, loadConfig, loadState, parseCommandInput, readStoreValue, resetConfigFile, resolveConfigPath, resolveStatePath, saveState, setConfigValue, toggleModelInList, VALID_COLUMNS, VALID_ICON_MODES, ICON_KEYS, VALID_NAME_TRUNCATE, VALID_PALETTE_SCALES, VALID_PALETTES, VALID_PEAK_MODES, VALID_PLANS, VALID_SORTS } from "./core.js";
 const DEFAULT_UI_STORE = {
   visible: true,
   panelCollapsed: false,
@@ -120,14 +120,15 @@ function iconColor(palette, colorKey) {
 function rightColumns(row, columns) {
   const values = [];
   for (const col of columns) {
-    if (col === "limit") values.push(row.limitText);else if (col === "price") values.push(row.priceText);else if (col === "context") values.push(row.contextText);
+    if (col === "limit") values.push(row.limitChangeText ?? row.limitText);else if (col === "price") values.push(row.priceText);else if (col === "context") values.push(row.contextText);
   }
   return values.join(" · ");
 }
 function renderRow(row, columns, palette, iconSlots, iconOptions) {
   const showMult = columns.includes("mult");
   const multColor = specColor(palette, row.colorSpec);
-  const nameColor = row.active ? palette.active : row.missing ? palette.warn : palette.name;
+  const activeHighlight = row.highlightActive ?? row.active;
+  const nameColor = activeHighlight ? palette.active : row.missing ? palette.warn : palette.name;
   const right = rightColumns(row, columns);
   const slots = [...Array(Math.max(1, iconSlots)).keys()];
   return (() => {
@@ -168,7 +169,7 @@ function renderRow(row, columns, palette, iconSlots, iconOptions) {
     }), null);
     _$insert(_el$2, _$createComponent(Show, {
       get when() {
-        return _$memo(() => !!row.active)() && iconOptions.activeBold;
+        return activeHighlight && iconOptions.activeBold;
       },
       get fallback() {
         return (() => {
@@ -2265,6 +2266,14 @@ const setup = async context => {
           value: "within",
           description: "Override the changed window for this section"
         }, {
+          title: `Icon priority: ${s.iconPriority ? s.iconPriority.join(" > ") : "default"}`,
+          value: "iconPriority",
+          description: "Override icon priority for this section (empty uses section default)"
+        }, {
+          title: `Highlight active: ${s.highlightActive === false ? "no" : "yes"}`,
+          value: "highlightActive",
+          description: "Show the active icon and bold/accent name in this section"
+        }, {
           title: `Show empty: ${s.showEmpty === true ? "yes" : "no"}`,
           value: "showEmpty",
           description: "Keep the section visible with no rows"
@@ -2276,6 +2285,10 @@ const setup = async context => {
           title: "Move down",
           value: "down",
           description: "Move this section later"
+        }, {
+          title: "Move to position…",
+          value: "position",
+          description: "Move this section to a chosen position (1 = top)"
         }, {
           title: "Delete section",
           value: "delete",
@@ -2352,6 +2365,25 @@ const setup = async context => {
         });
         if (v === undefined) continue;
         if (v === null) removeConfigPath(["sections", index, "withinDays"], "Changed window override");else saveConfigPath(["sections", index, "withinDays"], v, "Changed window override");
+      } else if (choice === "iconPriority") {
+        const v = await promptText({
+          title: "Section icon priority",
+          description: `Allowed keys: ${ICON_KEYS.join(", ")}. Empty uses the section default (changed-first for changed-* lists).`,
+          current: s.iconPriority ? s.iconPriority.join(", ") : "",
+          allowEmpty: true,
+          validate: text => {
+            if (text.trim() === "") return true;
+            const list = [...new Set(splitList(text))];
+            const bad = list.find(key => !ICON_KEYS.includes(key));
+            return bad ? `Unknown icon key "${bad}"` : true;
+          }
+        });
+        if (v === undefined) continue;
+        const list = [...new Set(splitList(v))];
+        if (list.length === 0) removeConfigPath(["sections", index, "iconPriority"], "Section icon priority");else saveConfigPath(["sections", index, "iconPriority"], list, "Section icon priority");
+      } else if (choice === "highlightActive") {
+        const v = await chooseBool("Highlight active model", s.highlightActive !== false, "Show the active icon and bold/accent name in this section");
+        if (v !== undefined) saveConfigPath(["sections", index, "highlightActive"], v, "Highlight active");
       } else if (choice === "showEmpty") {
         const v = await chooseBool("Show empty section", s.showEmpty === true);
         if (v !== undefined) saveConfigPath(["sections", index, "showEmpty"], v, "Show empty");
@@ -2367,6 +2399,27 @@ const setup = async context => {
         const tmp = next[index];
         next[index] = next[target];
         next[target] = tmp;
+        if (saveConfigPath(["sections"], next, "Section order")) return;
+      } else if (choice === "position") {
+        const v = await promptNumber({
+          title: "Section position",
+          description: `1 = top, ${sections.length} = bottom`,
+          current: index + 1,
+          min: 1,
+          max: sections.length,
+          integer: true
+        });
+        if (v === undefined) continue;
+        const target = v - 1;
+        if (target === index) {
+          showToast(`Already at position ${v}`, "info");
+          continue;
+        }
+        const next = sections.map(item => ({
+          ...item
+        }));
+        const [moved] = next.splice(index, 1);
+        next.splice(target, 0, moved);
         if (saveConfigPath(["sections"], next, "Section order")) return;
       } else if (choice === "delete") {
         const ok = await d.confirm({
@@ -2401,6 +2454,10 @@ const setup = async context => {
           title: `Custom lists (${Object.keys(c.lists).length})`,
           value: "__lists",
           description: "Create, edit, rename or delete custom model lists"
+        }, {
+          title: "+ Add section…",
+          value: "__addSection",
+          description: "Append a built-in or custom list section"
         }, ...c.sections.map((s, index) => ({
           title: `${index + 1}. ${s.title}`,
           value: `section:${index}`,
@@ -2450,7 +2507,28 @@ const setup = async context => {
             saveConfigPath(["lists", v], [], "Empty favorites list");
           }
         }
-      } else if (choice === "__lists") await menuLists();else if (String(choice).startsWith("section:")) await openSectionEditor(Number(String(choice).slice("section:".length)));
+      } else if (choice === "__lists") await menuLists();else if (choice === "__addSection") {
+        const listOptions = [...BUILTIN_LISTS, ...Object.keys(c.lists)].filter((value, idx, arr) => arr.indexOf(value) === idx);
+        const list = await chooseValue("Section list", listOptions.map(value => ({
+          title: value,
+          value,
+          description: BUILTIN_LISTS.includes(value) ? "Built-in list" : "Custom list"
+        })));
+        if (!list) continue;
+        const defaultTitle = BUILTIN_TITLES[list] || list;
+        const title = await promptText({
+          title: "Section title",
+          description: "Header text in the sidebar",
+          current: defaultTitle,
+          allowEmpty: false
+        });
+        if (title === undefined) continue;
+        const nextSections = [...c.sections, {
+          list,
+          title
+        }];
+        saveConfigPath(["sections"], nextSections, "Add section");
+      } else if (String(choice).startsWith("section:")) await openSectionEditor(Number(String(choice).slice("section:".length)));
     }
   };
   const openSettings = async () => {

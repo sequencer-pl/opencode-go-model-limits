@@ -7,8 +7,9 @@
 OpenCode Go model allowances, burn-rate multipliers and change tracking in the OpenCode TUI sidebar.
 
 The plugin reads the public OpenCode Go model catalog and turns it into configurable
-sidebar sections: a global list, new models, limit-free models, models whose price or
-limit changed recently, and your own named lists such as favorites or role-based picks.
+sidebar sections: the active model, a global list, new models, limit-free models, models
+whose price or limit changed recently, and your own named lists such as favorites or
+role-based picks.
 It also ships an Insights panel (changes, new models, summary, per-model formula details),
 a settings wizard, a searchable favorites picker, color palettes and optional peak/cache/
 context-tier aware pricing. No API keys, cookies or workspace configuration are needed.
@@ -129,6 +130,7 @@ comments and trailing commas is fine). Every key is optional; defaults are shown
     "contextTokens": null          // null = base tier; number = apply context overrides
   },
   "sections": [
+    { "list": "active", "title": "Active" },
     { "list": "new", "title": "New" },
     { "list": "changed-price", "title": "Price changed" },
     { "list": "changed-limit", "title": "Limit changed" },
@@ -221,6 +223,12 @@ Each row can carry several applicable icons: `missing` (unknown custom-list entr
 - `icons.mode: "single"` (default) shows only the first applicable icon according to
   `icons.priority`; `multiple` shows every applicable icon in that order, separated by
   `icons.gap`, and aligns the multiplier column using the widest row in the section.
+- In the `changed-price`, `changed-limit` and `changed` sections the `changed` icon
+  (`↑` / `↓` / `~`) is promoted above `new`, `active`, `peak` and `no-limit`, so the
+  direction of the recorded change is always visible — even on new or active rows (the
+  active row's name stays bold and accent-colored). Set `sections[].iconPriority` to
+  override the order for one section, e.g. `["new", "changed", "active"]`. In `multiple`
+  mode the change icon simply comes first and the other icons remain visible.
 - `icons.priority` accepts any subset of `missing`, `active`, `new`, `changed`, `peak`,
   `no-limit`. Default order: `missing`, `active`, `new`, `changed`, `peak`, `no-limit`.
   For example with the default, a new free model shows `✦` (not `∞`), while an active
@@ -228,6 +236,8 @@ Each row can carry several applicable icons: `missing` (unknown custom-list entr
 - `icons.activePeak`: `"replace"` (default) shows the `peak` glyph instead of `●` on
   the active row while its peak factor is > 1; `"extra"` shows `●` and `peak` together;
   `"off"` disables the special active highlight (normal priority still applies).
+  `replace` / `extra` only apply when `active` would otherwise be the selected icon, so
+  they do not hide a higher-priority icon such as `changed` in a changed section.
 - `icons.glyphs` overrides any individual glyph (`active`, `new`, `up`, `down`,
   `changed`, `peak`, `no-limit`, `missing`); values must be 1–4 characters.
 - `icons.gap` is appended after each icon and joins icons in `multiple` mode
@@ -302,6 +312,8 @@ Sections render in the exact order of the `sections` array. Each section accepts
 | `expandable`| Make the `+N more` footer clickable to show/hide all remaining rows (default `true`). |
 | `sort`      | `burn`, `name`, `limit`, `config`, `new` or `changed`.                  |
 | `withinDays`| Override `history.changedWithinDays` for changed lists in this section. |
+| `iconPriority` | Per-section icon priority: array of icon keys, e.g. `["changed", "active"]`. Defaults to `icons.priority`; changed-* lists put `changed` first. |
+| `highlightActive` | Highlight the active model in this section with `●`, accent name and bold (default `true`). Set `false` to render it as a normal row; other icons still apply. |
 | `showEmpty` | Keep the section visible when it has no rows (default `false`).         |
 
 When a section has a `limit`, the footer becomes `▸ +N more`. Clicking it expands all
@@ -310,6 +322,10 @@ returns to the configured limit. Expansion is per section and ephemeral: it surv
 plugin reloads but resets to `limit` when the TUI exits. Set `"expandable": false` to
 keep the old static `… +N more` footer.
 
+In `changed-limit`, and in `changed` when the latest recorded change is a limit change,
+the `limit` column shows the old » new value (e.g. `$200 » $100`) instead of the current
+limit when the `limit` column is enabled. Other sections keep showing the current limit.
+
 Default sort: `burn` for `all` and `featured`, `new` for `new`, `changed` for the
 `changed*` lists, `name` for `no-limit`, and `config` order for custom lists.
 
@@ -317,6 +333,7 @@ Default sort: `burn` for `all` and `featured`, `new` for `new`, `changed` for th
 
 | List            | Rows                                                                     |
 | --------------- | ------------------------------------------------------------------------ |
+| `active`        | The currently selected OpenCode Go model (one row; hidden unless `showEmpty` when no Go model is active). |
 | `all`           | Every model matching `showTypes`.                                        |
 | `new`           | Models whose `release_date` is inside `new.withinDays` days of today.     |
 | `no-limit`      | Models without a monthly allowance on the selected plan, or free models.  |
@@ -475,9 +492,10 @@ Categories:
   thresholds, role colors.
 - **History & alerts** — changed window, retention, max entries, toast toggles.
 - **Lists & sections** — choose the favorites list; create/edit/rename/delete custom
-  lists (searchable model picker or bulk text editor); edit section title, list source,
-  collapsed, expandable, row limit, sort, changed-window override, show-empty; move
-  sections up/down or delete them.
+  lists (searchable model picker or bulk text editor); add sections (built-in or custom
+  list); edit section title, list source, collapsed, expandable, row limit, sort,
+  changed-window override, icon priority, highlight-active, show-empty; move sections
+  up/down, move to a numbered position, or delete them.
 - **Reset to defaults** — removes all overrides while keeping comments.
 - **Show config path** — toast with the active config file location.
 

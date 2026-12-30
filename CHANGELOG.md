@@ -2,6 +2,22 @@
 
 All notable changes to `opencode-go-model-limits`.
 
+## Unreleased
+
+- `active` built-in list/section always shows the currently selected Go model and is
+  first in the default sections.
+- Changed sections (`changed-price`, `changed-limit`, `changed`) promote the change
+  direction icon (`↑` / `↓` / `~`) above `new`, `active` and `peak`; per-section
+  `sections[].iconPriority` overrides the icon order.
+- `icons.activePeak` (`replace` / `extra`) only swaps the active glyph when `active`
+  would otherwise be the selected icon.
+- `changed-limit` (and `changed` when the latest change is a limit change) shows
+  `old » new` in the limit column, e.g. `$200 » $100`.
+- Per-section `highlightActive: false` renders the active model as a normal row (no
+  active icon, accent name or bold) while keeping other icons.
+- Settings → Lists & sections can add a new section, edit a section's icon priority,
+  and move a section to a chosen position.
+
 ## 0.3.1
 
 - Burn sorting now puts free / `0.0x` models first and unknown prices last (sidebar

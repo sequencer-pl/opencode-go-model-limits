@@ -148,7 +148,7 @@ test("normalizeConfig returns defaults and preserves section order", () => {
   assert.equal(config.history.changedWithinDays, 14);
   assert.deepEqual(
     config.sections.map((s) => s.list),
-    ["new", "changed-price", "changed-limit", "no-limit", "all"]
+    ["active", "new", "changed-price", "changed-limit", "no-limit", "all"]
   );
 
   const custom = normalizeConfig({
@@ -459,6 +459,11 @@ test("buildSections builds ordered sections, built-ins, custom lists and markers
   assert.deepEqual(limitSection.rows.map((r) => r.id), ["glm-5.3"]);
   assert.equal(limitSection.rows[0].change.kind, "limit");
   assert.equal(limitSection.rows[0].change.direction, "down");
+  assert.equal(limitSection.rows[0].limitText, "$15");
+  assert.equal(limitSection.rows[0].limitChangeText, "$200 » $15");
+  // Other sections still show the current limit only.
+  assert.equal(favorites.rows[0].limitChangeText, null);
+  assert.equal(priceSection.rows[0].limitChangeText, null);
 
   const noLimit = built.sections[4];
   assert.deepEqual(noLimit.rows.map((r) => r.id), ["beam-contributor"]);
@@ -597,6 +602,138 @@ test("row icons use single-mode priority, multiple mode and custom glyphs", () =
     ["active", "▶"],
     ["new", "★"],
   ]);
+});
+
+test("active section shows the current model and changed sections prioritize change direction", () => {
+  const cfg = baseConfig({
+    new: { withinDays: 14 },
+    baseline: "deepseek-v4.1-flash",
+    sections: [
+      { list: "active", title: "Active" },
+      { list: "changed-limit", title: "Limit changed" },
+      { list: "new", title: "New" },
+    ],
+  });
+  const first = applyFetch({ state: initialState(), models: models(), config: cfg, now: NOW });
+  const raw2 = JSON.parse(JSON.stringify(RAW_MODELS));
+  // Both changed models are also inside the new window; subq-savant-1.4 is active.
+  raw2.find((m) => m.id === "subq-savant-1.4").go.monthly_usage.go = 15;
+  raw2.find((m) => m.id === "subq-savant-1.5").go.monthly_usage.go = 45;
+  const second = applyFetch({
+    state: first.state,
+    models: normalizeApiModels({ data: raw2 }),
+    config: cfg,
+    now: NOW + 60000,
+  });
+  const activeModel = { providerID: "opencode-go", modelID: "subq-savant-1.4" };
+
+  const built = buildSections({ state: second.state, config: cfg, activeModel, now: NOW + 60000 });
+  const [activeSection, limitSection, newSection] = built.sections;
+  assert.deepEqual(activeSection.rows.map((r) => r.id), ["subq-savant-1.4"]);
+  assert.deepEqual(activeSection.rows[0].icons.map((i) => [i.key, i.glyph]), [["active", "●"]]);
+
+  const downRow = limitSection.rows.find((r) => r.id === "subq-savant-1.4");
+  const upRow = limitSection.rows.find((r) => r.id === "subq-savant-1.5");
+  assert.equal(downRow.isNew, true);
+  assert.deepEqual(downRow.icons.map((i) => [i.key, i.glyph]), [["changed", "↓"]]);
+  assert.deepEqual(upRow.icons.map((i) => [i.key, i.glyph]), [["changed", "↑"]]);
+  assert.equal(downRow.limitChangeText, "$30 » $15");
+  assert.equal(upRow.limitChangeText, "$30 » $45");
+  assert.equal(activeSection.rows[0].limitChangeText, null);
+  assert.equal(newSection.rows.find((r) => r.id === "subq-savant-1.5").limitChangeText, null);
+  // The same new+changed models keep their normal icons in the New section.
+  assert.deepEqual(
+    newSection.rows
+      .filter((r) => r.id.startsWith("subq-savant"))
+      .map((r) => [r.id, r.icons[0].key]),
+    [
+      ["subq-savant-1.4", "active"],
+      ["subq-savant-1.5", "new"],
+    ]
+  );
+
+  // No active model -> section is omitted; showEmpty keeps an empty section.
+  const noActive = buildSections({ state: second.state, config: cfg, now: NOW + 60000 });
+  assert.equal(noActive.sections.some((s) => s.list === "active"), false);
+  const showEmptyCfg = baseConfig({
+    sections: [{ list: "active", title: "Active", showEmpty: true }],
+  });
+  const empty = buildSections({ state: second.state, config: showEmptyCfg, now: NOW + 60000 });
+  assert.equal(empty.sections[0].rows.length, 0);
+
+  // Multiple mode puts the change direction first, then active/new in priority order.
+  const multiCfg = baseConfig({
+    new: { withinDays: 14 },
+    icons: { mode: "multiple", priority: ["active", "new", "changed", "peak", "no-limit", "missing"] },
+    sections: [{ list: "changed-limit", title: "Limit changed" }],
+  });
+  const multi = buildSections({ state: second.state, config: multiCfg, activeModel, now: NOW + 60000 });
+  const multiDown = multi.sections[0].rows.find((r) => r.id === "subq-savant-1.4");
+  assert.deepEqual(multiDown.icons.map((i) => i.key), ["changed", "active", "new"]);
+
+  // Section-level iconPriority overrides the changed-section default.
+  const overrideCfg = baseConfig({
+    new: { withinDays: 14 },
+    sections: [
+      {
+        list: "changed-limit",
+        title: "Limit changed",
+        iconPriority: ["new", "changed", "active"],
+      },
+    ],
+  });
+  const override = buildSections({ state: second.state, config: overrideCfg, activeModel, now: NOW + 60000 });
+  const overrideRow = override.sections[0].rows.find((r) => r.id === "subq-savant-1.4");
+  assert.deepEqual(overrideRow.icons.map((i) => [i.key, i.glyph]), [["new", "✦"]]);
+});
+
+test("section highlightActive false renders the active model as a normal row", () => {
+  const cfg = baseConfig({
+    new: { withinDays: 14 },
+    lists: { favorites: ["deepseek-v4.1-flash"] },
+    sections: [
+      { list: "active", title: "Active" },
+      { list: "favorites", title: "Favorites", highlightActive: false },
+      { list: "all", title: "All", highlightActive: true },
+    ],
+  });
+  const state = applyFetch({ state: initialState(), models: models(), config: cfg, now: NOW }).state;
+  const activeModel = { providerID: "opencode-go", modelID: "deepseek-v4.1-flash" };
+  const built = buildSections({ state, config: cfg, activeModel, now: NOW });
+  const activeRow = built.sections[0].rows[0];
+  const favRow = built.sections[1].rows[0];
+  const allRow = built.sections[2].rows.find((r) => r.id === "deepseek-v4.1-flash");
+
+  assert.equal(activeRow.active, true);
+  assert.equal(activeRow.highlightActive, true);
+  assert.deepEqual(activeRow.icons.map((i) => [i.key, i.glyph]), [["active", "●"]]);
+
+  assert.equal(favRow.active, true);
+  assert.equal(favRow.highlightActive, false);
+  assert.deepEqual(favRow.icons.map((i) => [i.key, i.glyph]), [["new", "✦"]]);
+
+  assert.equal(allRow.highlightActive, true);
+  assert.deepEqual(allRow.icons.map((i) => [i.key, i.glyph]), [["active", "●"]]);
+
+  const bad = normalizeConfig({ sections: [{ list: "all", highlightActive: "no" }] });
+  assert.equal(bad.config.sections[0].highlightActive, undefined);
+  assert.ok(bad.warnings.some((w) => w.includes("sections[0].highlightActive must be a boolean")));
+});
+
+test("section iconPriority config validation", () => {
+  const { config, warnings } = normalizeConfig({
+    sections: [
+      { list: "changed-limit", iconPriority: ["changed", "active", "changed", "bogus"] },
+      { list: "all", iconPriority: [] },
+      { list: "new", iconPriority: "changed" },
+    ],
+  });
+  assert.deepEqual(config.sections[0].iconPriority, ["changed", "active"]);
+  assert.equal(config.sections[1].iconPriority, undefined);
+  assert.equal(config.sections[2].iconPriority, undefined);
+  assert.ok(warnings.some((w) => w.includes("sections[0].iconPriority unknown icon key")));
+  assert.ok(warnings.some((w) => w.includes("sections[1].iconPriority is empty")));
+  assert.ok(warnings.some((w) => w.includes("sections[2].iconPriority must be an array")));
 });
 
 test("section expandable false keeps the old static truncation", () => {
@@ -1085,6 +1222,43 @@ test("peak icon replaces active marker at peak and respects activePeak modes", (
   peakRow = built.sections[0].rows.find((r) => r.id === "peak-model");
   // With activePeak off, normal priority still has peak after active: active wins in single mode.
   assert.deepEqual(peakRow.icons.map((i) => [i.key, i.glyph]), [["active", "●"]]);
+});
+
+test("changed sections keep change direction on active peak rows", () => {
+  const peakRaw = rawModel({ id: "peak-model", limit: 100 });
+  peakRaw.cost.multipliers = [
+    { when: { utc_days: { in: ["mon"] }, utc_hours: { gte: "01:00", lt: "04:00" } }, factor: 2 },
+  ];
+  const modelsList = normalizeApiModels({ data: [peakRaw] });
+  const cfg = baseConfig({
+    baseline: "peak-model",
+    new: { withinDays: 0 },
+    pricing: { peak: "current" },
+    sections: [
+      { list: "active", title: "Active" },
+      { list: "changed-limit", title: "Limit changed" },
+    ],
+  });
+  const first = applyFetch({ state: initialState(), models: modelsList, config: cfg, now: NOW });
+  const changed = JSON.parse(JSON.stringify(peakRaw));
+  changed.go.monthly_usage.go = 50;
+  const second = applyFetch({
+    state: first.state,
+    models: normalizeApiModels({ data: [changed] }),
+    config: cfg,
+    now: NOW + 60000,
+  });
+  const peakTime = Date.parse("2026-12-28T02:00:00Z");
+  const activeModel = { providerID: "opencode-go", modelID: "peak-model" };
+  const built = buildSections({ state: second.state, config: cfg, activeModel, now: peakTime });
+  const activeSection = built.sections.find((s) => s.list === "active");
+  const limitSection = built.sections.find((s) => s.list === "changed-limit");
+  // The Active section still highlights the active model in peak.
+  assert.deepEqual(activeSection.rows[0].icons.map((i) => [i.key, i.glyph]), [["peak", "↯"]]);
+  // The changed section shows the direction even when the active row is in peak.
+  assert.deepEqual(limitSection.rows[0].icons.map((i) => [i.key, i.glyph]), [["changed", "↓"]]);
+  assert.equal(limitSection.rows[0].limitChangeText, "$100 » $50");
+  assert.equal(activeSection.rows[0].limitChangeText, null);
 });
 
 test("burn sorting puts free models first and unknown prices last", () => {
